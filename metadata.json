@@ -1,0 +1,6 @@
+{
+  "name": "CubeCam",
+  "description": "Lightweight camera app with live 3D .cube LUT grading, OpenGL ES 3.0 preview, manual touch-and-release dials, and 1080p capture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CubeCam</string>
+
+    <!-- Permissions -->
+    <string name="permission_camera_title">Camera Access Required</string>
+    <string name="permission_camera_body">CubeCam needs camera permission for live 3D LUT preview, still photos, and 1080p video recording.</string>
+    <string name="permission_camera_grant">Allow Camera</string>
+    <string name="permission_audio_denied_toast">Audio permission denied. Recording video without sound.</string>
+    <string name="permission_open_settings">Open Settings</string>
+
+    <!-- Top Controls -->
+    <string name="cd_open_lut_drawer">Toggle live LUT drawer</string>
+    <string name="cd_open_settings">Open camera settings</string>
+    <string name="lut_import">Import .cube</string>
+    <string name="lut_none">None</string>
+    <string name="lut_delete_title">Remove LUT?</string>
+    <string name="lut_delete_message">Remove \"%1$s\" from your saved LUT library?</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="lut_import_success">Imported %1$s (%2$d³)</string>
+    <string name="lut_import_error">Invalid .cube file: %1$s</string>
+    <string name="ae_locked_badge">AE LOCK</string>
+    <string name="af_locked_badge">AF LOCK</string>
+    <string name="cd_af_unlock">Unlock autofocus</string>
+    <string name="cd_switch_camera">Switch camera</string>
+
+    <!-- Manual Dials -->
+    <string name="dial_ev_label">EV</string>
+    <string name="dial_wb_label">WB</string>
+    <string name="dial_lut_label">LUT</string>
+    <string name="wb_auto">AUTO</string>
+    <string name="cd_manual_ev">Press and hold to adjust exposure</string>
+    <string name="cd_manual_wb">Press and hold to adjust white balance</string>
+    <string name="cd_manual_lut">Press and hold to adjust LUT intensity</string>
+
+    <!-- Shutter Bar -->
+    <string name="cd_gallery_preview">Open last capture in gallery</string>
+    <string name="cd_shutter_photo">Tap for photo, hold to record video</string>
+    <string name="cd_shutter_stop">Stop video recording</string>
+    <string name="cd_eis_toggle">Toggle electronic image stabilization</string>
+    <string name="eis_label">EIS</string>
+    <string name="mode_photo">PHOTO</string>
+    <string name="mode_video">VIDEO</string>
+    <string name="cd_mode_photo">Switch to photo mode</string>
+    <string name="cd_mode_video">Switch to video mode</string>
+
+    <!-- Settings Sheet -->
+    <string name="settings_title">Camera Settings</string>
+    <string name="settings_bitrate">Video Bitrate</string>
+    <string name="settings_preview_res">Preview Resolution</string>
+    <string name="settings_guides">Composition Guides</string>
+    <string name="settings_audio">Audio Recording</string>
+    <string name="guide_off">Off</string>
+    <string name="guide_grid_3x3">3×3 Grid</string>
+    <string name="guide_xpan">65:24 XPan</string>
+    <string name="bitrate_format">%1$d Mbps</string>
+    <string name="res_720p">720p</string>
+    <string name="res_540p">540p</string>
+    <string name="option_on">On</string>
+    <string name="option_off">Off</string>
+    <string name="settings_engine_note">OpenGL ES 3.0 · 1080p 30fps MP4 &amp; JPEG</string>
+
+    <!-- Status / Errors -->
+    <string name="camera_error_generic">Camera unavailable</string>
+    <string name="recording_saved">Video saved to Movies/CubeCam</string>
+    <string name="recording_error">Could not save video</string>
+    <string name="photo_error">Could not save photo</string>
+</resources>

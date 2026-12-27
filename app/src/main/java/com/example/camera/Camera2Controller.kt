@@ -1,0 +1,509 @@
+package com.example.camera
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Rect
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.MeteringRectangle
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Range
+import android.util.Size
+import android.view.Surface
+import kotlin.math.abs
+
+/**
+ * Lightweight native Camera2 controller tuned for Exynos 850 (Samsung Galaxy F12):
+ * - Single 1080p SurfaceTexture feeding the OpenGL ES 3.0 live LUT engine.
+ * - Brief initial AE settle followed by CONTROL_AE_LOCK = true so brightness never jumps.
+ * - Continuous video AF (CONTROL_AF_MODE_CONTINUOUS_VIDEO).
+ * - Focus-only tap lock (FLAG_AF via CONTROL_AF_REGIONS ONLY; zero AE metering shift).
+ * - Instant live hardware EIS toggle (CONTROL_VIDEO_STABILIZATION_MODE).
+ */
+class Camera2Controller(
+    context: Context,
+    private val onStateChanged: (aeLocked: Boolean, afLocked: Boolean, error: String?) -> Unit
+) {
+    private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val camThread = HandlerThread("CubeCamCam2")
+    private lateinit var camHandler: Handler
+
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var requestBuilder: CaptureRequest.Builder? = null
+    private var targetSurface: Surface? = null
+    private var activeCharacteristics: CameraCharacteristics? = null
+    private var activeArrayRect: Rect? = null
+
+    var isFrontCamera: Boolean = false
+        private set
+    var sensorOrientation: Int = 90
+        private set
+    var streamSize: Size = Size(1920, 1080)
+        private set
+    var eisSupported: Boolean = false
+        private set
+
+    @Volatile private var eisEnabled: Boolean = true
+    @Volatile private var aeLocked: Boolean = false
+    @Volatile private var afLocked: Boolean = false
+    @Volatile private var isOpeningOrOpen: Boolean = false
+    @Volatile private var activeCamId: String? = null
+    @Volatile private var openGeneration: Long = 0L
+    @Volatile private var closedExplicitly: Boolean = false
+    private var retryCount: Int = 0
+    private var currentSurfaceTexture: SurfaceTexture? = null
+    private var focusTriggerPending = false
+
+    private val lockAeRunnable = Runnable { lockAutoExposure() }
+
+    fun isCameraActiveFor(front: Boolean): Boolean {
+        return isOpeningOrOpen && isFrontCamera == front && !closedExplicitly
+    }
+
+    fun start() {
+        if (!camThread.isAlive) {
+            camThread.start()
+            camHandler = Handler(camThread.looper)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun openCamera(
+        surfaceTexture: SurfaceTexture,
+        front: Boolean = false,
+        eis: Boolean = true,
+        forceReopen: Boolean = false,
+        onStreamSizeSelected: (Size, Int) -> Unit = { _, _ -> }
+    ) {
+        if (!::camHandler.isInitialized) start()
+        if (!forceReopen && isOpeningOrOpen && isFrontCamera == front && currentSurfaceTexture === surfaceTexture && !closedExplicitly) {
+            // Already open or opening for the same camera and SurfaceTexture — skip redundant teardown!
+            return
+        }
+        currentSurfaceTexture = surfaceTexture
+        isFrontCamera = front
+        eisEnabled = eis
+        closedExplicitly = false
+        val gen = ++openGeneration
+
+        camHandler.post {
+            if (gen != openGeneration || closedExplicitly) return@post
+            openInternal(gen, surfaceTexture, front, onStreamSizeSelected)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openInternal(
+        gen: Long,
+        surfaceTexture: SurfaceTexture,
+        front: Boolean,
+        onStreamSizeSelected: (Size, Int) -> Unit
+    ) {
+        closeInternal(preserveGeneration = true)
+        isOpeningOrOpen = true
+        try {
+            val camId = chooseCameraId(front)
+                ?: run {
+                    isOpeningOrOpen = false
+                    onStateChanged(false, false, "No camera found")
+                    return
+                }
+            activeCamId = camId
+            val chars = cameraManager.getCameraCharacteristics(camId)
+            activeCharacteristics = chars
+            activeArrayRect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+
+            val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
+            eisSupported = stabModes?.contains(
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            ) == true
+
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val choices = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
+            streamSize = pickBest1080pSize(choices)
+            surfaceTexture.setDefaultBufferSize(streamSize.width, streamSize.height)
+            onStreamSizeSelected(streamSize, sensorOrientation)
+
+            cameraManager.openCamera(
+                camId,
+                object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        if (gen != openGeneration || closedExplicitly) {
+                            runCatching { camera.close() }
+                            return
+                        }
+                        retryCount = 0
+                        cameraDevice = camera
+                        createSession(gen, camera, surfaceTexture, front, onStreamSizeSelected)
+                    }
+
+                    override fun onDisconnected(camera: CameraDevice) {
+                        val isCurrent = (cameraDevice === camera) || (gen == openGeneration)
+                        runCatching { camera.close() }
+                        if (cameraDevice === camera) cameraDevice = null
+                        if (isCurrent) {
+                            isOpeningOrOpen = false
+                            scheduleRetryIfAppropriate(gen, surfaceTexture, front, onStreamSizeSelected)
+                        }
+                    }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        val isCurrent = (cameraDevice === camera) || (gen == openGeneration)
+                        runCatching { camera.close() }
+                        if (cameraDevice === camera) cameraDevice = null
+                        if (isCurrent) {
+                            isOpeningOrOpen = false
+                            if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) {
+                                scheduleRetryIfAppropriate(gen, surfaceTexture, front, onStreamSizeSelected)
+                            } else {
+                                onStateChanged(false, false, "Camera error $error")
+                            }
+                        }
+                    }
+                },
+                camHandler
+            )
+        } catch (e: android.hardware.camera2.CameraAccessException) {
+            isOpeningOrOpen = false
+            if (e.reason == android.hardware.camera2.CameraAccessException.CAMERA_DISCONNECTED ||
+                e.reason == android.hardware.camera2.CameraAccessException.CAMERA_IN_USE
+            ) {
+                Log.w(TAG, "openCamera transient ${e.reason}, retrying")
+                scheduleRetryIfAppropriate(gen, surfaceTexture, front, onStreamSizeSelected)
+            } else {
+                Log.e(TAG, "openCamera failed", e)
+                onStateChanged(false, false, e.message ?: "Camera unavailable")
+            }
+        } catch (t: Throwable) {
+            isOpeningOrOpen = false
+            Log.e(TAG, "openCamera failed", t)
+            onStateChanged(false, false, t.message ?: "Camera unavailable")
+        }
+    }
+
+    private fun scheduleRetryIfAppropriate(
+        gen: Long,
+        surfaceTexture: SurfaceTexture,
+        front: Boolean,
+        onStreamSizeSelected: (Size, Int) -> Unit
+    ) {
+        if (closedExplicitly || gen != openGeneration || retryCount >= 2) return
+        retryCount++
+        val delayMs = 400L * retryCount
+        camHandler.postDelayed({
+            if (!closedExplicitly && gen == openGeneration) {
+                openInternal(gen, surfaceTexture, front, onStreamSizeSelected)
+            }
+        }, delayMs)
+    }
+
+    fun switchCamera() {
+        val st = currentSurfaceTexture ?: return
+        openCamera(st, front = !isFrontCamera, eis = eisEnabled, forceReopen = true)
+    }
+
+    private fun createSession(
+        gen: Long,
+        camera: CameraDevice,
+        surfaceTexture: SurfaceTexture,
+        front: Boolean,
+        onStreamSizeSelected: (Size, Int) -> Unit
+    ) {
+        if (gen != openGeneration || closedExplicitly || cameraDevice !== camera) {
+            runCatching { camera.close() }
+            return
+        }
+        try {
+            val surf = Surface(surfaceTexture)
+            targetSurface = surf
+            val builder = try {
+                camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            } catch (e: android.hardware.camera2.CameraAccessException) {
+                if (e.reason == android.hardware.camera2.CameraAccessException.CAMERA_DISCONNECTED) {
+                    throw e
+                }
+                camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            }.apply {
+                addTarget(surf)
+                // Continuous video AF by default
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                set(CaptureRequest.CONTROL_AE_LOCK, false)
+                set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AWB_LOCK, false)
+                pickTargetFpsRange()?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                set(
+                    CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                    if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                )
+            }
+            requestBuilder = builder
+            aeLocked = false
+            afLocked = false
+
+            @Suppress("DEPRECATION")
+            camera.createCaptureSession(
+                listOf(surf),
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (gen != openGeneration || closedExplicitly || cameraDevice !== camera) {
+                            runCatching { session.close() }
+                            return
+                        }
+                        captureSession = session
+                        runCatching {
+                            session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+                        }
+                        onStateChanged(false, false, null)
+                        // Allow brief 450ms auto-exposure settle on launch, then lock AE so brightness never jumps
+                        camHandler.removeCallbacks(lockAeRunnable)
+                        camHandler.postDelayed(lockAeRunnable, 450L)
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        if (gen == openGeneration && !closedExplicitly) {
+                            onStateChanged(false, false, "Session configuration failed")
+                        }
+                    }
+                },
+                camHandler
+            )
+        } catch (e: android.hardware.camera2.CameraAccessException) {
+            isOpeningOrOpen = false
+            runCatching { camera.close() }
+            if (cameraDevice === camera) cameraDevice = null
+            if (e.reason == android.hardware.camera2.CameraAccessException.CAMERA_DISCONNECTED &&
+                gen == openGeneration && !closedExplicitly
+            ) {
+                Log.w(TAG, "createSession disconnected transiently, retrying")
+                scheduleRetryIfAppropriate(gen, surfaceTexture, front, onStreamSizeSelected)
+            } else if (gen == openGeneration && !closedExplicitly) {
+                Log.e(TAG, "createSession failed", e)
+                onStateChanged(false, false, e.message ?: "Session error")
+            }
+        } catch (t: Throwable) {
+            isOpeningOrOpen = false
+            Log.e(TAG, "createSession failed", t)
+            if (gen == openGeneration && !closedExplicitly) {
+                onStateChanged(false, false, t.message ?: "Session error")
+            }
+        }
+    }
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            if (focusTriggerPending) {
+                val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+                if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                    afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED
+                ) {
+                    focusTriggerPending = false
+                    afLocked = true
+                    onStateChanged(aeLocked, afLocked, null)
+                }
+            }
+        }
+    }
+
+    fun lockAutoExposure() {
+        if (!::camHandler.isInitialized) return
+        camHandler.post {
+            val session = captureSession ?: return@post
+            val builder = requestBuilder ?: return@post
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            aeLocked = true
+            runCatching {
+                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+            }
+            onStateChanged(aeLocked, afLocked, null)
+        }
+    }
+
+    fun setEisEnabled(enabled: Boolean) {
+        eisEnabled = enabled
+        if (!::camHandler.isInitialized) return
+        camHandler.post {
+            val session = captureSession ?: return@post
+            val builder = requestBuilder ?: return@post
+            val mode = if (enabled && eisSupported) {
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+            } else {
+                CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+            }
+            builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, mode)
+            runCatching {
+                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+            }
+        }
+    }
+
+    /**
+     * Focus-ONLY tap lock (FLAG_AF behavior):
+     * Sets ONLY CONTROL_AF_REGIONS and triggers CONTROL_AF_TRIGGER_START while keeping
+     * CONTROL_AE_LOCK = true and NEVER touching AE regions or precapture metering.
+     */
+    fun tapToFocusOnly(normX: Float, normY: Float, displayRotationDegrees: Int) {
+        if (!::camHandler.isInitialized) return
+        camHandler.post {
+            val session = captureSession ?: return@post
+            val builder = requestBuilder ?: return@post
+            val sensorRect = activeArrayRect ?: return@post
+
+            // Convert normalized viewfinder coords (0..1) into sensor active array coords
+            val (sx, sy) = mapToSensorCoords(normX, normY, displayRotationDegrees)
+            val boxW = (sensorRect.width() * 0.14f).toInt().coerceAtLeast(80)
+            val boxH = (sensorRect.height() * 0.14f).toInt().coerceAtLeast(80)
+            val left = (sx * sensorRect.width() - boxW / 2f).toInt()
+                .coerceIn(sensorRect.left, (sensorRect.right - boxW).coerceAtLeast(sensorRect.left))
+            val top = (sy * sensorRect.height() - boxH / 2f).toInt()
+                .coerceIn(sensorRect.top, (sensorRect.bottom - boxH).coerceAtLeast(sensorRect.top))
+            val afRect = MeteringRectangle(left, top, boxW, boxH, MeteringRectangle.METERING_WEIGHT_MAX)
+
+            // Guarantee AE remains completely locked and untouched
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRect))
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+
+            focusTriggerPending = true
+            afLocked = true
+            aeLocked = true
+
+            runCatching {
+                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+                val triggerBuilder = cameraDevice?.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+                targetSurface?.let { triggerBuilder?.addTarget(it) }
+                triggerBuilder?.apply {
+                    set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
+                    set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRect))
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    session.capture(build(), captureCallback, camHandler)
+                }
+            }
+            onStateChanged(aeLocked, afLocked, null)
+        }
+    }
+
+    fun unlockFocus() {
+        if (!::camHandler.isInitialized) return
+        camHandler.post {
+            val session = captureSession ?: return@post
+            val builder = requestBuilder ?: return@post
+            focusTriggerPending = false
+            afLocked = false
+
+            builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            runCatching {
+                val cancelReq = cameraDevice?.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)?.apply {
+                    targetSurface?.let { addTarget(it) }
+                    set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                    set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                }
+                if (cancelReq != null) session.capture(cancelReq.build(), captureCallback, camHandler)
+                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+            }
+            onStateChanged(aeLocked, false, null)
+        }
+    }
+
+    private fun mapToSensorCoords(normX: Float, normY: Float, displayRotationDegrees: Int): Pair<Float, Float> {
+        val x = normX.coerceIn(0f, 1f)
+        val y = normY.coerceIn(0f, 1f)
+        val relative = (sensorOrientation - displayRotationDegrees + 360) % 360
+        return when (relative) {
+            90 -> y to (1f - x)
+            180 -> (1f - x) to (1f - y)
+            270 -> (1f - y) to x
+            else -> x to y
+        }
+    }
+
+    private fun chooseCameraId(preferFront: Boolean): String? {
+        val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT
+        else CameraCharacteristics.LENS_FACING_BACK
+        return cameraManager.cameraIdList.firstOrNull { id ->
+            runCatching {
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.LENS_FACING) == targetFacing
+            }.getOrDefault(false)
+        } ?: cameraManager.cameraIdList.firstOrNull()
+    }
+
+    private fun pickBest1080pSize(sizes: Array<Size>): Size {
+        if (sizes.isEmpty()) return Size(1280, 720)
+        // Prefer exact 1920x1080 for crisp 1080p LUT-graded video & JPEG stills
+        sizes.firstOrNull { it.width == 1920 && it.height == 1080 }?.let { return it }
+        // Otherwise pick closest 16:9 size <= 1920px wide
+        val candidates16x9 = sizes.filter {
+            it.width <= 1920 && abs((it.width.toFloat() / it.height) - (16f / 9f)) < 0.08f
+        }
+        return candidates16x9.maxByOrNull { it.width * it.height }
+            ?: sizes.filter { it.width <= 1920 }.maxByOrNull { it.width * it.height }
+            ?: sizes.first()
+    }
+
+    private fun pickTargetFpsRange(): Range<Int>? {
+        val ranges = activeCharacteristics
+            ?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            ?: return null
+        return ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
+            ?: ranges.filter { it.upper == 30 }.maxByOrNull { it.lower }
+            ?: ranges.maxByOrNull { it.upper }
+    }
+
+    fun close() {
+        closedExplicitly = true
+        openGeneration++
+        if (!::camHandler.isInitialized) return
+        camHandler.removeCallbacks(lockAeRunnable)
+        camHandler.post { closeInternal(preserveGeneration = true) }
+    }
+
+    private fun closeInternal(preserveGeneration: Boolean = false) {
+        if (!preserveGeneration) openGeneration++
+        if (::camHandler.isInitialized) {
+            camHandler.removeCallbacks(lockAeRunnable)
+        }
+        isOpeningOrOpen = false
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { targetSurface?.release() }
+        targetSurface = null
+        requestBuilder = null
+        aeLocked = false
+        afLocked = false
+        focusTriggerPending = false
+    }
+
+    fun release() {
+        close()
+        if (camThread.isAlive) {
+            runCatching { camThread.quitSafely() }
+        }
+    }
+
+    companion object {
+        private const val TAG = "Camera2Controller"
+    }
+}
