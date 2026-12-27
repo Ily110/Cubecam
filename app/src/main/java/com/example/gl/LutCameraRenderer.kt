@@ -18,13 +18,14 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.pow
 
 /**
  * Dedicated high-priority OpenGL ES 3.0 rendering engine:
- * - Renders live camera preview to a 720p/540p SurfaceView surface with center-crop scaling.
- * - Simultaneously drives a 1080p MediaCodec H.264 encoder EGLSurface with zero CPU copy.
- * - Captures instant 1080p LUT-graded JPEG still bitmaps via an offscreen pbuffer FBO.
+ * - Renders live camera preview with PERFECT 1:1 square-pixel center-crop (zero stretching!).
+ * - Simultaneously drives a 1080p (or true 65:24 XPan 1920x704!) MediaCodec H.264 encoder surface.
+ * - Captures instant LUT-graded JPEG still bitmaps (true 65:24 panoramic crop when XPan is active).
  */
 class LutCameraRenderer(
     private val onCameraTextureReady: (SurfaceTexture) -> Unit,
@@ -39,6 +40,7 @@ class LutCameraRenderer(
     private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var encoderWidth: Int = 1920
     private var encoderHeight: Int = 1080
+    private var encoderBakesXpanBars: Boolean = false
 
     private var program = 0
     private var cameraTexId = 0
@@ -56,6 +58,8 @@ class LutCameraRenderer(
     private var uLutIntensityLoc = -1
     private var uEvScaleLoc = -1
     private var uWbGainLoc = -1
+    private var uXpanMaskLoc = -1
+    private var uXpanRectLoc = -1
 
     private val texMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
@@ -77,10 +81,11 @@ class LutCameraRenderer(
     @Volatile var evStops: Float = 0f
     @Volatile var wbKelvin: Int = 0
     @Volatile var lutIntensity: Float = 1f
+    @Volatile var xpanEnabled: Boolean = false
     @Volatile var streamWidth: Int = 1920
     @Volatile var streamHeight: Int = 1080
-    @Volatile var previewWidth: Int = 1280
-    @Volatile var previewHeight: Int = 720
+    @Volatile var previewWidth: Int = 720
+    @Volatile var previewHeight: Int = 1600
     @Volatile var displayRotationDegrees: Int = 0
     @Volatile var isFrontCamera: Boolean = false
     @Volatile var isRecording: Boolean = false
@@ -95,14 +100,12 @@ class LutCameraRenderer(
 
     private var recordStartNs = 0L
     private var hasFrame = false
-
     private val released = AtomicBoolean(false)
 
-    // Pending still capture callback
     private data class CaptureRequest(
         val width: Int,
         val height: Int,
-        val rotationDegrees: Int,
+        val cropToXpan: Boolean,
         val onCaptured: (Bitmap?) -> Unit
     )
     private val pendingCapture = AtomicReference<CaptureRequest?>(null)
@@ -138,8 +141,9 @@ class LutCameraRenderer(
             uLutIntensityLoc = GLES20.glGetUniformLocation(program, "uLutIntensity")
             uEvScaleLoc = GLES20.glGetUniformLocation(program, "uEvScale")
             uWbGainLoc = GLES20.glGetUniformLocation(program, "uWbGain")
+            uXpanMaskLoc = GLES20.glGetUniformLocation(program, "uXpanMask")
+            uXpanRectLoc = GLES20.glGetUniformLocation(program, "uXpanRect")
 
-            // Create OES camera texture
             val textures = IntArray(2)
             GLES20.glGenTextures(2, textures, 0)
             cameraTexId = textures[0]
@@ -151,7 +155,6 @@ class LutCameraRenderer(
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
-            // Create tiny 1x1 dummy LUT texture so sampler2D is always complete
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, lutTexId)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
@@ -225,7 +228,12 @@ class LutCameraRenderer(
         }
     }
 
-    fun attachVideoEncoderSurface(surface: Surface, width: Int, height: Int) {
+    fun attachVideoEncoderSurface(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        bakeXpanBars: Boolean = false
+    ) {
         if (!::glHandler.isInitialized || released.get()) return
         glHandler.post {
             val core = eglCore ?: return@post
@@ -238,6 +246,7 @@ class LutCameraRenderer(
             }
             encoderWidth = width
             encoderHeight = height
+            encoderBakesXpanBars = bakeXpanBars
             recordStartNs = 0L
             isRecording = encoderEglSurface != EGL14.EGL_NO_SURFACE
         }
@@ -247,6 +256,7 @@ class LutCameraRenderer(
         if (!::glHandler.isInitialized || released.get()) return
         glHandler.post {
             isRecording = false
+            encoderBakesXpanBars = false
             val core = eglCore ?: return@post
             core.makeCurrent(dummySurface)
             core.releaseSurface(encoderEglSurface)
@@ -257,15 +267,14 @@ class LutCameraRenderer(
     fun requestStillCapture(
         width: Int,
         height: Int,
-        rotationDegrees: Int,
+        cropToXpan: Boolean,
         onCaptured: (Bitmap?) -> Unit
     ) {
         if (!::glHandler.isInitialized || released.get()) {
             onCaptured(null)
             return
         }
-        pendingCapture.set(CaptureRequest(width, height, rotationDegrees, onCaptured))
-        // If preview is paused or static, still trigger a GL pass when a frame already exists
+        pendingCapture.set(CaptureRequest(width, height, cropToXpan, onCaptured))
         glHandler.post {
             if (hasFrame && pendingCapture.get() != null) {
                 processPendingCapture()
@@ -312,13 +321,13 @@ class LutCameraRenderer(
             hasFrame = true
             uploadPendingLutIfNeeded()
 
-            // 1. Render to viewfinder preview surface
+            // 1. Render to viewfinder preview surface (exact 1:1 square-pixel center crop)
             if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
                 core.makeCurrent(previewEglSurface)
                 val (sw, sh) = core.querySurfaceSize(previewEglSurface)
                 if (sw > 0 && sh > 0) {
-                    computeCenterCropMvp(mvpMatrix, sw, sh)
-                    drawQuad(sw, sh, mvpMatrix)
+                    computeExactCenterCropMvp(mvpMatrix, sw, sh, flipY = false)
+                    drawQuad(sw, sh, mvpMatrix, applyXpanMask = false)
                     if (!core.swapBuffers(previewEglSurface)) {
                         core.makeCurrent(dummySurface)
                         core.releaseSurface(previewEglSurface)
@@ -327,14 +336,18 @@ class LutCameraRenderer(
                 }
             }
 
-            // 2. Render directly to 1080p MediaCodec encoder surface (zero CPU copy)
+            // 2. Render directly to MediaCodec encoder surface (1080p OR native 65:24 1920x704!)
             if (isRecording && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
                 core.makeCurrent(encoderEglSurface)
-                // Use System.nanoTime() so video PTS matches AudioRecord AAC clock on all devices
                 val tsNs = System.nanoTime()
                 if (recordStartNs == 0L) recordStartNs = tsNs
-                computeFillMvp(recordMvpMatrix, encoderWidth, encoderHeight)
-                drawQuad(encoderWidth, encoderHeight, recordMvpMatrix)
+                computeExactCenterCropMvp(recordMvpMatrix, encoderWidth, encoderHeight, flipY = false)
+                drawQuad(
+                    encoderWidth,
+                    encoderHeight,
+                    recordMvpMatrix,
+                    applyXpanMask = encoderBakesXpanBars
+                )
                 core.setPresentationTime(encoderEglSurface, tsNs)
                 if (core.swapBuffers(encoderEglSurface)) {
                     onVideoFrameEncoded(tsNs)
@@ -346,7 +359,7 @@ class LutCameraRenderer(
                 }
             }
 
-            // 3. Process pending 1080p LUT-graded JPEG still capture
+            // 3. Process pending LUT-graded JPEG still capture
             if (pendingCapture.get() != null) {
                 processPendingCapture()
             }
@@ -365,13 +378,10 @@ class LutCameraRenderer(
             pbuf = core.createOffscreenSurface(w, h)
             core.makeCurrent(pbuf)
 
-            // Flip vertically for glReadPixels bottom-left origin -> upright Bitmap
             val capMvp = FloatArray(16)
-            Matrix.setIdentityM(capMvp, 0)
-            // Keep camera aspect filled & flip Y so Bitmap rows are top-to-bottom
-            computeFillMvp(capMvp, w, h)
-            Matrix.scaleM(capMvp, 0, 1f, -1f, 1f)
-            drawQuad(w, h, capMvp)
+            computeExactCenterCropMvp(capMvp, w, h, flipY = true)
+            // Note: native XPan stills pass w=1920, h=708 (exact 65:24 crop!) directly
+            drawQuad(w, h, capMvp, applyXpanMask = false)
 
             val pixelBuf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
             GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixelBuf)
@@ -388,7 +398,12 @@ class LutCameraRenderer(
         }
     }
 
-    private fun drawQuad(viewportW: Int, viewportH: Int, mvp: FloatArray) {
+    private fun drawQuad(
+        viewportW: Int,
+        viewportH: Int,
+        mvp: FloatArray,
+        applyXpanMask: Boolean
+    ) {
         GLES20.glViewport(0, 0, viewportW, viewportH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -421,6 +436,16 @@ class LutCameraRenderer(
         val wb = GlShaders.kelvinToWbGain(wbKelvin)
         GLES20.glUniform3f(uWbGainLoc, wb[0], wb[1], wb[2])
 
+        // Bake real 65:24 cinema letterbox matte bars when needed for universal playback
+        if (applyXpanMask) {
+            val rect = computeXpanNormalizedRect(viewportW, viewportH)
+            GLES20.glUniform1f(uXpanMaskLoc, 1f)
+            GLES20.glUniform4f(uXpanRectLoc, rect[0], rect[1], rect[2], rect[3])
+        } else {
+            GLES20.glUniform1f(uXpanMaskLoc, 0f)
+            GLES20.glUniform4f(uXpanRectLoc, 0f, 0f, 1f, 1f)
+        }
+
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
         GLES20.glDisableVertexAttribArray(0)
@@ -428,40 +453,46 @@ class LutCameraRenderer(
     }
 
     /**
-     * Center-crops the camera stream to fill the preview Surface cleanly with no stretching.
+     * Exact square-pixel center-crop transform:
+     * Inspects the actual Camera2 SurfaceTexture transform matrix to detect whether the sensor
+     * buffer is rotated 90° relative to the target viewport, ensuring ZERO image stretching
+     * across both Portrait and Landscape on every Android device (including Galaxy F12 Exynos 850).
      */
-    private fun computeCenterCropMvp(out: FloatArray, viewW: Int, viewH: Int) {
+    private fun computeExactCenterCropMvp(
+        out: FloatArray,
+        targetW: Int,
+        targetH: Int,
+        flipY: Boolean
+    ) {
         Matrix.setIdentityM(out, 0)
-        val isPortraitView = viewH > viewW
-        val bufW = if (isPortraitView) minOf(streamWidth, streamHeight).toFloat()
-        else maxOf(streamWidth, streamHeight).toFloat()
-        val bufH = if (isPortraitView) maxOf(streamWidth, streamHeight).toFloat()
-        else minOf(streamWidth, streamHeight).toFloat()
-
-        val viewAspect = viewW.toFloat() / viewH.toFloat()
-        val bufAspect = bufW / bufH
-
-        if (viewAspect > bufAspect) {
-            Matrix.scaleM(out, 0, 1f, viewAspect / bufAspect, 1f)
-        } else {
-            Matrix.scaleM(out, 0, bufAspect / viewAspect, 1f, 1f)
-        }
-    }
-
-    private fun computeFillMvp(out: FloatArray, targetW: Int, targetH: Int) {
-        Matrix.setIdentityM(out, 0)
+        // Determine whether texMatrix swaps U and V axes (90°/270° rotation)
+        val swapsAxes = abs(texMatrix[1]) > abs(texMatrix[0])
         val isPortraitTarget = targetH > targetW
-        val bufW = if (isPortraitTarget) minOf(streamWidth, streamHeight).toFloat()
-        else maxOf(streamWidth, streamHeight).toFloat()
-        val bufH = if (isPortraitTarget) maxOf(streamWidth, streamHeight).toFloat()
-        else minOf(streamWidth, streamHeight).toFloat()
+
+        // Sensor buffer dimensions are always raw landscape (long x short)
+        val rawLong = maxOf(streamWidth, streamHeight).toFloat()
+        val rawShort = minOf(streamWidth, streamHeight).toFloat()
+
+        // Effective upright aspect of the camera feed after texMatrix rotation
+        val feedW = if (swapsAxes) rawShort else rawLong
+        val feedH = if (swapsAxes) rawLong else rawShort
+        val feedAspect = feedW / feedH
         val targetAspect = targetW.toFloat() / targetH.toFloat()
-        val bufAspect = bufW / bufH
-        if (targetAspect > bufAspect) {
-            Matrix.scaleM(out, 0, 1f, targetAspect / bufAspect, 1f)
+
+        // Scale the quad larger than [-1..1] along the cropped axis so pixels stay 1:1 square
+        val sx: Float
+        val sy: Float
+        if (targetAspect > feedAspect) {
+            // Target is wider than camera feed (e.g. 65:24 XPan inside 16:9 feed) -> crop top/bottom
+            sx = 1f
+            sy = targetAspect / feedAspect
         } else {
-            Matrix.scaleM(out, 0, bufAspect / targetAspect, 1f, 1f)
+            // Target is taller than camera feed (e.g. 9:20 portrait phone) -> crop left/right
+            sx = feedAspect / targetAspect
+            sy = 1f
         }
+
+        Matrix.scaleM(out, 0, sx, if (flipY) -sy else sy, 1f)
     }
 
     fun release() {
@@ -497,5 +528,21 @@ class LutCameraRenderer(
 
     companion object {
         private const val TAG = "LutCameraRenderer"
+        const val XPAN_ASPECT = 65f / 24f // ~2.7083 classic Hasselblad XPan
+
+        /** Returns normalized [left, bottom, right, top] in 0..1 for the active 65:24 XPan window. */
+        fun computeXpanNormalizedRect(viewportW: Int, viewportH: Int): FloatArray {
+            if (viewportW <= 0 || viewportH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
+            val viewAspect = viewportW.toFloat() / viewportH.toFloat()
+            return if (viewAspect < XPAN_ASPECT) {
+                val activeFracH = (viewAspect / XPAN_ASPECT).coerceIn(0.1f, 1f)
+                val pad = (1f - activeFracH) * 0.5f
+                floatArrayOf(0f, pad, 1f, 1f - pad)
+            } else {
+                val activeFracW = (XPAN_ASPECT / viewAspect).coerceIn(0.1f, 1f)
+                val pad = (1f - activeFracW) * 0.5f
+                floatArrayOf(pad, 0f, 1f - pad, 1f)
+            }
+        }
     }
 }

@@ -51,7 +51,12 @@ class Camera2Controller(
         private set
     var eisSupported: Boolean = false
         private set
+    var minZoomRatio: Float = 1.0f
+        private set
+    var maxZoomRatio: Float = 4.0f
+        private set
 
+    @Volatile private var currentZoomRatio: Float = 1.0f
     @Volatile private var eisEnabled: Boolean = true
     @Volatile private var aeLocked: Boolean = false
     @Volatile private var afLocked: Boolean = false
@@ -86,7 +91,6 @@ class Camera2Controller(
     ) {
         if (!::camHandler.isInitialized) start()
         if (!forceReopen && isOpeningOrOpen && isFrontCamera == front && currentSurfaceTexture === surfaceTexture && !closedExplicitly) {
-            // Already open or opening for the same camera and SurfaceTexture — skip redundant teardown!
             return
         }
         currentSurfaceTexture = surfaceTexture
@@ -122,6 +126,18 @@ class Camera2Controller(
             activeCharacteristics = chars
             activeArrayRect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+
+            // Read hardware zoom range cleanly for API 30+ (Galaxy F12) and legacy API 24-29
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                val zRange = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                minZoomRatio = zRange?.lower ?: 1.0f
+                maxZoomRatio = (zRange?.upper ?: 4.0f).coerceAtMost(8.0f)
+            } else {
+                minZoomRatio = 1.0f
+                maxZoomRatio = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4.0f)
+                    .coerceIn(1.0f, 8.0f)
+            }
+            currentZoomRatio = currentZoomRatio.coerceIn(minZoomRatio, maxZoomRatio)
 
             val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             eisSupported = stabModes?.contains(
@@ -247,6 +263,7 @@ class Camera2Controller(
                     if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                     else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
+                applyZoomToBuilder(this, currentZoomRatio)
             }
             requestBuilder = builder
             aeLocked = false
@@ -334,6 +351,37 @@ class Camera2Controller(
         }
     }
 
+    fun setZoomRatio(zoom: Float) {
+        val clamped = zoom.coerceIn(minZoomRatio, maxZoomRatio)
+        currentZoomRatio = clamped
+        if (!::camHandler.isInitialized) return
+        camHandler.post {
+            val session = captureSession ?: return@post
+            val builder = requestBuilder ?: return@post
+            applyZoomToBuilder(builder, clamped)
+            runCatching {
+                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+            }
+        }
+    }
+
+    private fun applyZoomToBuilder(builder: CaptureRequest.Builder, zoom: Float) {
+        val clamped = zoom.coerceIn(minZoomRatio, maxZoomRatio)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            runCatching { builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped) }
+        } else {
+            val sensorRect = activeArrayRect ?: return
+            val cropW = (sensorRect.width() / clamped).toInt().coerceAtLeast(16)
+            val cropH = (sensorRect.height() / clamped).toInt().coerceAtLeast(16)
+            val left = sensorRect.left + (sensorRect.width() - cropW) / 2
+            val top = sensorRect.top + (sensorRect.height() - cropH) / 2
+            builder.set(
+                CaptureRequest.SCALER_CROP_REGION,
+                Rect(left, top, left + cropW, top + cropH)
+            )
+        }
+    }
+
     fun setEisEnabled(enabled: Boolean) {
         eisEnabled = enabled
         if (!::camHandler.isInitialized) return
@@ -393,6 +441,12 @@ class Camera2Controller(
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
                     set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRect))
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                    set(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                    )
+                    applyZoomToBuilder(this, currentZoomRatio)
                     session.capture(build(), captureCallback, camHandler)
                 }
             }
@@ -417,6 +471,12 @@ class Camera2Controller(
                     set(CaptureRequest.CONTROL_AE_LOCK, true)
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+                    set(
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
+                    )
+                    applyZoomToBuilder(this, currentZoomRatio)
                 }
                 if (cancelReq != null) session.capture(cancelReq.build(), captureCallback, camHandler)
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)

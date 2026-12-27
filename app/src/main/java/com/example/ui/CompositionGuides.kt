@@ -9,13 +9,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.data.CompositionGuide
-import com.example.ui.theme.XPanMatte
+import com.example.gl.LutCameraRenderer
+import com.example.ui.theme.PureBlack
 
 /**
  * Ultra-lightweight single-Canvas composition guide overlay:
  * - OFF: zero draw cost
  * - 3x3 Grid: optical hairline rule-of-thirds grid
- * - 65:24 XPan Bars: iconic panoramic matte letterbox mask framing a 65:24 crop
+ * - 65:24 XPan Bars: true panoramic matte letterbox mask matching real recorded video & JPEG crops
+ *   in BOTH Portrait and Landscape orientations.
  */
 @Composable
 fun CompositionGuidesOverlay(
@@ -44,25 +46,25 @@ fun CompositionGuidesOverlay(
                 drawLine(lineColor, Offset(0f, y2), Offset(w, y2), strokeWidth = strokePx)
             }
             CompositionGuide.XPAN_65_24 -> {
-                val xpanAspect = 65f / 24f // ~2.7083 panoramic aspect
+                val xpanAspect = LutCameraRenderer.XPAN_ASPECT
                 val currentAspect = w / h
-                val rimColor = Color(0x55FFFFFF)
+                val rimColor = Color(0x66FFFFFF)
                 val rimPx = 1.dp.toPx()
 
                 if (currentAspect < xpanAspect) {
-                    // Horizontal letterbox bars top & bottom
-                    val frameH = w / xpanAspect
+                    // Horizontal cinema matte bars top & bottom (used in Portrait AND 16:9/20:9 Landscape)
+                    val frameH = (w / xpanAspect).coerceAtMost(h)
                     val barH = ((h - frameH) / 2f).coerceAtLeast(0f)
-                    drawRect(XPanMatte, Offset.Zero, Size(w, barH))
-                    drawRect(XPanMatte, Offset(0f, h - barH), Size(w, barH))
+                    drawRect(PureBlack, Offset.Zero, Size(w, barH))
+                    drawRect(PureBlack, Offset(0f, h - barH), Size(w, barH))
                     drawLine(rimColor, Offset(0f, barH), Offset(w, barH), strokeWidth = rimPx)
                     drawLine(rimColor, Offset(0f, h - barH), Offset(w, h - barH), strokeWidth = rimPx)
                 } else {
-                    // Vertical pillarbox bars left & right on ultra-wide view
-                    val frameW = h * xpanAspect
+                    // Vertical pillarbox matte bars on ultra-wide displays
+                    val frameW = (h * xpanAspect).coerceAtMost(w)
                     val barW = ((w - frameW) / 2f).coerceAtLeast(0f)
-                    drawRect(XPanMatte, Offset.Zero, Size(barW, h))
-                    drawRect(XPanMatte, Offset(w - barW, 0f), Size(barW, h))
+                    drawRect(PureBlack, Offset.Zero, Size(barW, h))
+                    drawRect(PureBlack, Offset(w - barW, 0f), Size(barW, h))
                     drawLine(rimColor, Offset(barW, 0f), Offset(barW, h), strokeWidth = rimPx)
                     drawLine(rimColor, Offset(w - barW, 0f), Offset(w - barW, h), strokeWidth = rimPx)
                 }

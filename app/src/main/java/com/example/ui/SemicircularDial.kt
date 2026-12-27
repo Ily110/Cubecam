@@ -1,19 +1,20 @@
 package com.example.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Exposure
@@ -23,11 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -38,11 +35,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.WhiteBalancePreset
 import com.example.ui.theme.FrostedGlassBorder
 import com.example.ui.theme.FrostedGlassFill
@@ -56,10 +55,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Apple-style frosted semicircular tick-mark arc dial.
+ * Floating Apple-style frosted semicircular tick-mark arc dial.
  * - Portrait: opens upward toward the viewfinder (sweeping 200°..340°).
  * - Landscape: opens leftward toward the viewfinder (sweeping 110°..250°).
- * Read-only visual overlay driven seamlessly by the active touch-and-hold pointer gesture.
+ * Rendered as a pure overlay so sibling buttons NEVER shift during touch interaction.
  */
 @Composable
 fun SemicircularArcDial(
@@ -70,27 +69,32 @@ fun SemicircularArcDial(
     isLandscape: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val widthDp = if (isLandscape) 136.dp else 256.dp
-    val heightDp = if (isLandscape) 256.dp else 136.dp
+    val smoothNorm by animateFloatAsState(
+        targetValue = normalizedValue.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 900f),
+        label = "dial_smooth_norm"
+    )
+    val widthDp = if (isLandscape) 142.dp else 272.dp
+    val heightDp = if (isLandscape) 272.dp else 142.dp
 
     Box(
         modifier = modifier
-            .size(width = widthDp, height = heightDp)
+            .requiredSize(width = widthDp, height = heightDp)
             .testTag("semicircular_dial_${dialType.name.lowercase(Locale.US)}")
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val cx = if (isLandscape) w - 8.dp.toPx() else w / 2f
-            val cy = if (isLandscape) h / 2f else h - 8.dp.toPx()
-            val radius = (if (isLandscape) h else w) * 0.44f
+            val cx = if (isLandscape) w - 10.dp.toPx() else w / 2f
+            val cy = if (isLandscape) h / 2f else h - 10.dp.toPx()
+            val radius = (if (isLandscape) h else w) * 0.43f
 
-            val startDeg = if (isLandscape) 110f else 200f
-            val sweepDeg = 140f
+            val startDeg = if (isLandscape) 112f else 202f
+            val sweepDeg = 136f
 
-            // Frosted semicircular glass band
-            val bandThickness = 56.dp.toPx()
-            val bandRadius = radius - bandThickness * 0.36f
+            // Sleek frosted semicircular glass band
+            val bandThickness = 54.dp.toPx()
+            val bandRadius = radius - bandThickness * 0.38f
             drawArc(
                 color = FrostedGlassFill,
                 startAngle = startDeg,
@@ -100,6 +104,7 @@ fun SemicircularArcDial(
                 size = Size(bandRadius * 2f, bandRadius * 2f),
                 style = Stroke(width = bandThickness, cap = StrokeCap.Round)
             )
+            // Outer hairline rim
             drawArc(
                 color = FrostedGlassBorder,
                 startAngle = startDeg,
@@ -110,10 +115,10 @@ fun SemicircularArcDial(
                 style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            // Tick marks rotated according to current value so active value sits at center index needle
+            // Crisp optical tick marks sliding smoothly beneath the fixed amber center needle
             val tickCount = when (dialType) {
-                ManualDialType.EV -> 40 // -2.0..+2.0 in 0.1 steps
-                ManualDialType.WB -> 4  // 5 discrete Kelvin presets
+                ManualDialType.EV -> 40 // -2.0..+2.0 in 0.1 EV steps
+                ManualDialType.WB -> 4  // 5 Kelvin presets
                 ManualDialType.LUT -> 20 // 0%..100% in 5% steps
             }
             val majorEvery = when (dialType) {
@@ -123,14 +128,12 @@ fun SemicircularArcDial(
             }
 
             val centerAngle = startDeg + sweepDeg / 2f
-            val halfWindowDeg = 64f
-            val frac = normalizedValue.coerceIn(0f, 1f)
+            val spanDeg = 112f
 
             for (i in 0..tickCount) {
                 val t = i.toFloat() / tickCount.toFloat()
-                // Offset relative to current value so dragging sweeps ticks smoothly past the needle
-                val angleDeg = centerAngle + (t - frac) * (halfWindowDeg * 1.9f)
-                if (angleDeg < startDeg + 4f || angleDeg > startDeg + sweepDeg - 4f) continue
+                val angleDeg = centerAngle + (t - smoothNorm) * spanDeg
+                if (angleDeg < startDeg + 5f || angleDeg > startDeg + sweepDeg - 5f) continue
 
                 val rad = angleDeg * (PI / 180.0)
                 val isMajor = (i % majorEvery == 0)
@@ -143,10 +146,10 @@ fun SemicircularArcDial(
                 }
                 val tickColor = when {
                     isZeroCenter -> OpticalAmber
-                    isMajor -> Color(0xE6FFFFFF)
-                    else -> Color(0x73FFFFFF)
+                    isMajor -> Color(0xEBFFFFFF)
+                    else -> Color(0x78FFFFFF)
                 }
-                val tickWidth = if (isMajor) 2.dp.toPx() else 1.dp.toPx()
+                val tickWidth = if (isMajor) 2.dp.toPx() else 1.1.dp.toPx()
                 drawLine(
                     color = tickColor,
                     start = Offset(
@@ -162,10 +165,10 @@ fun SemicircularArcDial(
                 )
             }
 
-            // Fixed center optical indicator needle
+            // Fixed optical center indicator needle
             val needleRad = centerAngle * (PI / 180.0)
             val nOut = radius + 4.dp.toPx()
-            val nIn = radius - 26.dp.toPx()
+            val nIn = radius - 27.dp.toPx()
             drawLine(
                 color = OpticalAmber,
                 start = Offset(
@@ -181,20 +184,20 @@ fun SemicircularArcDial(
             )
             drawCircle(
                 color = OpticalAmber,
-                radius = 3.dp.toPx(),
+                radius = 3.2.dp.toPx(),
                 center = Offset(
-                    cx + ((nOut + 4.dp.toPx()) * cos(needleRad)).toFloat(),
-                    cy + ((nOut + 4.dp.toPx()) * sin(needleRad)).toFloat()
+                    cx + ((nOut + 4.5.dp.toPx()) * cos(needleRad)).toFloat(),
+                    cy + ((nOut + 4.5.dp.toPx()) * sin(needleRad)).toFloat()
                 )
             )
         }
 
-        // Crisp live numerical readout pill tucked inside the arc throat
+        // Clean numerical readout tucked inside the arc throat
         val readoutAlign = if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter
         val readoutPadding = if (isLandscape) {
-            Modifier.padding(end = 26.dp)
+            Modifier.padding(end = 22.dp)
         } else {
-            Modifier.padding(bottom = 26.dp)
+            Modifier.padding(bottom = 22.dp)
         }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -217,31 +220,48 @@ fun SemicircularArcDial(
 }
 
 /**
- * Individual touch-and-hold manual control button that opens its semicircular dial on press
- * and allows immediate thumb dragging in the same gesture without lifting the finger.
+ * Circular (54dp) frosted touch-and-hold manual control button.
+ * Uses direct anchor-based normalized drag math (startNorm + displacement / travelPx)
+ * so sliding feels rock-solid, 1:1, and completely free of stale-state jitter.
  */
 @Composable
-fun ManualHoldButton(
+fun CircularManualHoldButton(
     dialType: ManualDialType,
+    currentNormalized: Float,
     valueLabel: String,
     isActive: Boolean,
+    isHiddenBySibling: Boolean,
     isLandscape: Boolean,
     iconRotationDeg: Float,
     contentDesc: String,
     onHoldStart: () -> Unit,
-    onDragDelta: (Float) -> Unit, // positive increases value
+    onNormalizedChange: (Float) -> Unit,
     onHoldRelease: () -> Unit,
     onQuickTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val travelPx = with(density) { 210.dp.toPx() }
+    val dragThresholdPx = with(density) { 8.dp.toPx() }
+
+    val currentNormRef by rememberUpdatedState(currentNormalized)
     val currentOnHoldStart by rememberUpdatedState(onHoldStart)
-    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnNormChange by rememberUpdatedState(onNormalizedChange)
     val currentOnHoldRelease by rememberUpdatedState(onHoldRelease)
     val currentOnQuickTap by rememberUpdatedState(onQuickTap)
     val currentLandscape by rememberUpdatedState(isLandscape)
-    var lastHapticBucket by remember { mutableIntStateOf(0) }
-    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    val alpha by animateFloatAsState(
+        targetValue = if (isHiddenBySibling) 0f else 1f,
+        animationSpec = spring(stiffness = 650f),
+        label = "manual_btn_alpha"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (isActive) 1.08f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 550f),
+        label = "manual_btn_scale"
+    )
 
     val icon = when (dialType) {
         ManualDialType.EV -> Icons.Rounded.Exposure
@@ -249,30 +269,40 @@ fun ManualHoldButton(
         ManualDialType.LUT -> Icons.Rounded.AutoAwesome
     }
 
-    val shape = RoundedCornerShape(50)
     val containerMod = if (isActive) {
-        Modifier.frostedGlassActive(shape = shape, accentBorder = OpticalAmber)
+        Modifier.frostedGlassActive(shape = CircleShape, accentBorder = OpticalAmber)
     } else {
-        Modifier.frostedGlass(shape = shape)
+        Modifier.frostedGlass(shape = CircleShape)
+    }
+
+    val detentSteps = when (dialType) {
+        ManualDialType.EV -> 40
+        ManualDialType.WB -> 4
+        ManualDialType.LUT -> 20
     }
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(width = if (isLandscape) 56.dp else 78.dp, height = if (isLandscape) 66.dp else 48.dp)
+            .size(54.dp)
+            .graphicsLayer {
+                this.alpha = alpha
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .then(containerMod)
             .testTag("manual_btn_${dialType.name.lowercase(Locale.US)}")
             .semantics { contentDescription = contentDesc }
-            .pointerInput(dialType) {
+            .pointerInput(dialType, isHiddenBySibling) {
+                if (isHiddenBySibling) return@pointerInput
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     val startPos = down.position
+                    val startNorm = currentNormRef.coerceIn(0f, 1f)
                     val startTime = System.currentTimeMillis()
                     var dialOpened = false
-                    var lastPos = startPos
-                    dragAccum = 0f
-                    lastHapticBucket = 0
+                    var lastDetent = (startNorm * detentSteps).roundToInt()
 
                     while (true) {
                         val event = awaitPointerEvent()
@@ -288,76 +318,52 @@ fun ManualHoldButton(
 
                         val movedDist = (change.position - startPos).getDistance()
                         val elapsed = System.currentTimeMillis() - startTime
-                        if (!dialOpened && (elapsed >= 90L || movedDist >= 8f)) {
+                        if (!dialOpened && (elapsed >= 100L || movedDist >= dragThresholdPx)) {
                             dialOpened = true
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             currentOnHoldStart()
                         }
 
                         if (dialOpened) {
-                            val rawDelta = if (currentLandscape) {
-                                -(change.position.y - lastPos.y) // slide up increases value
+                            // Direct displacement from press origin -> zero drift, zero lag, zero stale state!
+                            val axisDelta = if (currentLandscape) {
+                                -(change.position.y - startPos.y) // slide up increases value
                             } else {
-                                change.position.x - lastPos.x // slide right increases value
+                                change.position.x - startPos.x    // slide right increases value
                             }
-                            lastPos = change.position
-                            if (rawDelta != 0f) {
-                                dragAccum += rawDelta
-                                val bucket = (dragAccum / 24f).roundToInt()
-                                if (bucket != lastHapticBucket) {
-                                    lastHapticBucket = bucket
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                currentOnDragDelta(rawDelta / 220f)
-                                change.consume()
+                            val nextNorm = (startNorm + axisDelta / travelPx).coerceIn(0f, 1f)
+                            val detent = (nextNorm * detentSteps).roundToInt()
+                            if (detent != lastDetent) {
+                                lastDetent = detent
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
+                            currentOnNormChange(nextNorm)
+                            change.consume()
                         }
                     }
                 }
             }
     ) {
-        if (isLandscape) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-                modifier = Modifier.graphicsLayer { rotationZ = iconRotationDeg }
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isActive) OpticalAmber else TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = valueLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isActive) OpticalAmber else TextPrimary,
-                    maxLines = 1
-                )
-            }
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-                modifier = Modifier
-                    .graphicsLayer { rotationZ = iconRotationDeg }
-                    .padding(horizontal = 8.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (isActive) OpticalAmber else TextPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = valueLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isActive) OpticalAmber else TextPrimary,
-                    maxLines = 1
-                )
-            }
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .graphicsLayer { rotationZ = iconRotationDeg }
+                .padding(2.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (isActive) OpticalAmber else TextPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.height(1.dp))
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                color = if (isActive) OpticalAmber else TextPrimary,
+                maxLines = 1
+            )
         }
     }
 }

@@ -6,44 +6,57 @@ import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.theme.OpticalAmber
 import com.example.ui.theme.PureBlack
+import com.example.ui.theme.TextPrimary
 import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Main CubeCam full-bleed viewfinder screen:
- * - Portrait: Bottom shutter bar + horizontal "sleeping" manual row directly above it.
- * - Landscape: Vertical right-edge shutter bar + vertical manual column directly to its left.
- * - OpenGL ES 3.0 SurfaceView fixed at 720p (or 540p) for ultra-low Mali-G52 MP1 latency.
+ * - SurfaceView buffer matches ACTUAL screen orientation & aspect ratio at 720p/540p short-edge
+ *   so the preview is NEVER stretched in Portrait OR Landscape!
+ * - Combined multi-touch gesture handler: single-tap -> AF-only lock, two-finger pinch -> smooth Zoom.
+ * - Portrait: Bottom shutter bar + horizontal circular manual buttons directly above it.
+ * - Landscape: Vertical right-edge shutter bar + vertical circular manual column to its left.
  */
 @Composable
 fun CameraScreen(
@@ -53,8 +66,8 @@ fun CameraScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val density = LocalDensity.current
 
-    // Zero-permission .cube document picker via Storage Access Framework (OpenDocument)
     val cubePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri -> uri?.let { viewModel.importCubeFile(it) } }
@@ -82,6 +95,14 @@ fun CameraScreen(
     }
 
     val previewRes = state.settings.previewResolution
+    val currentZoomRef by rememberUpdatedState(state.zoomRatio)
+    val minZoomRef by rememberUpdatedState(state.minZoomRatio)
+    val maxZoomRef by rememberUpdatedState(state.maxZoomRatio)
+    val auxControlsAlpha by animateFloatAsState(
+        targetValue = if (state.activeDial == null) 1f else 0f,
+        animationSpec = spring(stiffness = 650f),
+        label = "aux_controls_alpha"
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -89,20 +110,34 @@ fun CameraScreen(
             .background(PureBlack)
     ) {
         val isLandscape = maxWidth > maxHeight
+        val viewWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val viewHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-        // 1. Live OpenGL ES 3.0 SurfaceView viewfinder (720p or 540p buffer size!)
+        // Exact aspect-matched 720p/540p buffer so SurfaceFlinger NEVER stretches the image!
+        val shortTarget = minOf(previewRes.width, previewRes.height).toFloat()
+        val bufW: Int
+        val bufH: Int
+        if (isLandscape) {
+            val scale = shortTarget / viewHpx
+            bufH = shortTarget.roundToInt().coerceAtLeast(2)
+            bufW = (((viewWpx * scale).roundToInt() / 2) * 2).coerceAtLeast(2)
+        } else {
+            val scale = shortTarget / viewWpx
+            bufW = shortTarget.roundToInt().coerceAtLeast(2)
+            bufH = (((viewHpx * scale).roundToInt() / 2) * 2).coerceAtLeast(2)
+        }
+
+        // 1. Live OpenGL ES 3.0 SurfaceView viewfinder (orientation-matched aspect, ZERO stretching!)
         key(previewRes) {
             AndroidView(
                 factory = { ctx ->
                     SurfaceView(ctx).apply {
-                        holder.setFixedSize(previewRes.width, previewRes.height)
+                        val sizeKey = bufW * 100000 + bufH
+                        tag = sizeKey
+                        holder.setFixedSize(bufW, bufH)
                         holder.addCallback(object : SurfaceHolder.Callback {
                             override fun surfaceCreated(holder: SurfaceHolder) {
-                                viewModel.onPreviewSurfaceReady(
-                                    holder.surface,
-                                    previewRes.width,
-                                    previewRes.height
-                                )
+                                viewModel.onPreviewSurfaceReady(holder.surface, bufW, bufH)
                             }
 
                             override fun surfaceChanged(
@@ -111,7 +146,7 @@ fun CameraScreen(
                                 width: Int,
                                 height: Int
                             ) {
-                                viewModel.onPreviewSurfaceSizeChanged(previewRes.width, previewRes.height)
+                                viewModel.onPreviewSurfaceSizeChanged(width, height)
                             }
 
                             override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -121,7 +156,13 @@ fun CameraScreen(
                     }
                 },
                 update = { sv ->
-                    sv.holder.setFixedSize(previewRes.width, previewRes.height)
+                    // Only resize the SurfaceHolder when resolution or orientation actually changes
+                    val sizeKey = bufW * 100000 + bufH
+                    if (sv.tag != sizeKey) {
+                        sv.tag = sizeKey
+                        sv.holder.setFixedSize(bufW, bufH)
+                        viewModel.onPreviewSurfaceSizeChanged(bufW, bufH)
+                    }
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -129,21 +170,53 @@ fun CameraScreen(
             )
         }
 
-        // 2. Tap-to-Focus-Only (FLAG_AF) gesture plane over preview
+        // 2. Combined gesture plane: 1-finger tap -> AF-only focus lock, 2-finger pinch -> Hardware Zoom
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val normX = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
-                        val normY = (offset.y / size.height.toFloat()).coerceIn(0f, 1f)
-                        viewModel.onPreviewTap(normX, normY)
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downPos = down.position
+                        var zoomed = false
+                        var movedTooFar = false
+                        var lastZoom = currentZoomRef
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.isEmpty()) {
+                                if (!zoomed && !movedTooFar) {
+                                    val nx = (downPos.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    val ny = (downPos.y / size.height.toFloat()).coerceIn(0f, 1f)
+                                    viewModel.onPreviewTap(nx, ny)
+                                }
+                                break
+                            }
+
+                            if (pressed.size >= 2) {
+                                val zoomFactor = event.calculateZoom()
+                                val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                if (centroidSize > 0f && abs(zoomFactor - 1f) > 0.005f) {
+                                    zoomed = true
+                                    lastZoom = (lastZoom * zoomFactor)
+                                        .coerceIn(minZoomRef, maxZoomRef)
+                                    viewModel.setZoomRatio(lastZoom)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } else {
+                                val dist = (pressed.first().position - downPos).getDistance()
+                                if (dist > 22f) movedTooFar = true
+                            }
+                        }
                     }
                 }
         )
 
-        // 3. Composition Guides Overlay (Off / 3x3 Grid / 65:24 XPan Letterbox Bars)
-        CompositionGuidesOverlay(guide = state.settings.compositionGuide)
+        // 3. Composition Guides Overlay (Off / 3x3 Grid / 65:24 XPan Bars — updates live on rotation!)
+        key(state.settings.compositionGuide, isLandscape) {
+            CompositionGuidesOverlay(guide = state.settings.compositionGuide)
+        }
 
         // 4. Focus-Only Optical Ring Overlay with quick unlock tap
         FocusRingOverlay(
@@ -151,7 +224,7 @@ fun CameraScreen(
             onUnlockTap = { viewModel.unlockFocus() }
         )
 
-        // 5. Top-Left Smiley (Live LUT Drawer) + Gear (Settings) + Horizontal LUT Drawer
+        // 5. Top-Left Smiley (Live LUT Drawer) + Gear (Settings) + Live LUT Drawer
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -175,19 +248,15 @@ fun CameraScreen(
                 visible = state.isLutDrawerOpen,
                 presets = state.lutPresets,
                 activeLutId = state.settings.activeLutId,
-                onImportClick = {
-                    cubePickerLauncher.launch(arrayOf("*/*"))
-                },
+                onImportClick = { cubePickerLauncher.launch(arrayOf("*/*")) },
                 onSelectNone = { viewModel.selectNoneLut() },
                 onSelectPreset = { viewModel.selectLutPreset(it) },
                 onLongPressPreset = { viewModel.requestDeleteLut(it) }
             )
         }
 
-        // 6. Responsive Portrait & Landscape Shutter Bar + Grouped Manual Controls
+        // 6. Responsive Portrait & Landscape Shutter Bar + Circular Manual Controls + Zoom Pill
         if (isLandscape) {
-            // LANDSCAPE: Shutter bar anchored vertically on RIGHT edge;
-            // Manual control buttons in a vertical column directly to its LEFT.
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -197,18 +266,29 @@ fun CameraScreen(
                     .safeDrawingPadding()
                     .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
             ) {
-                ManualControlsCluster(
-                    state = state,
-                    isLandscape = true,
-                    iconRotationDeg = state.sensorRotationDeg,
-                    onOpenDial = { viewModel.openDial(it) },
-                    onCloseDial = { viewModel.closeDial() },
-                    onEvChange = { viewModel.setEvStops(it) },
-                    onWbChange = { viewModel.setWhiteBalance(it) },
-                    onLutIntensityChange = { viewModel.setLutIntensity(it) }
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ZoomCircleButton(
+                        zoomRatio = state.zoomRatio,
+                        iconRotationDeg = state.sensorRotationDeg,
+                        enabled = state.activeDial == null,
+                        onClick = { viewModel.cycleQuickZoom() },
+                        modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
+                    )
+                    ManualControlsCluster(
+                        state = state,
+                        isLandscape = true,
+                        iconRotationDeg = state.sensorRotationDeg,
+                        onOpenDial = { viewModel.openDial(it) },
+                        onCloseDial = { viewModel.closeDial() },
+                        onEvChange = { viewModel.setEvStops(it) },
+                        onWbChange = { viewModel.setWhiteBalance(it) },
+                        onLutIntensityChange = { viewModel.setLutIntensity(it) }
+                    )
+                }
 
-                // Vertical right-edge shutter bar
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -239,7 +319,6 @@ fun CameraScreen(
                 }
             }
         } else {
-            // PORTRAIT: Horizontal "sleeping" manual row directly ABOVE the bottom shutter bar
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -249,6 +328,14 @@ fun CameraScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
+                ZoomCircleButton(
+                    zoomRatio = state.zoomRatio,
+                    iconRotationDeg = state.sensorRotationDeg,
+                    enabled = state.activeDial == null,
+                    onClick = { viewModel.cycleQuickZoom() },
+                    modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
+                )
+
                 ManualControlsCluster(
                     state = state,
                     isLandscape = false,
@@ -260,15 +347,15 @@ fun CameraScreen(
                     onLutIntensityChange = { viewModel.setLutIntensity(it) }
                 )
 
-                // Compact Photo / Video mode switch pill
-                if (state.activeDial == null && !state.isRecording) {
+                if (!state.isRecording) {
                     ModeSwitchStrip(
                         currentMode = state.captureMode,
-                        onSelectMode = { viewModel.setCaptureMode(it) }
+                        enabled = state.activeDial == null,
+                        onSelectMode = { viewModel.setCaptureMode(it) },
+                        modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
                     )
                 }
 
-                // Bottom shutter bar: Gallery (left), Shutter (center), EIS pill (right)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -305,7 +392,7 @@ fun CameraScreen(
             }
         }
 
-        // 6b. Subtle camera unavailable / reconnect pill (only shown on persistent HAL error)
+        // 6b. Subtle camera reconnect banner (only shown on persistent HAL error)
         val camError = state.cameraError
         if (camError != null && !state.isRecording) {
             Row(
@@ -317,18 +404,13 @@ fun CameraScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("camera_error_banner")
             ) {
-                androidx.compose.material3.Text(
+                Text(
                     text = camError,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                    color = com.example.ui.theme.TextPrimary
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextPrimary
                 )
-                androidx.compose.material3.TextButton(
-                    onClick = { viewModel.retryOpenCamera() }
-                ) {
-                    androidx.compose.material3.Text(
-                        text = "Retry",
-                        color = com.example.ui.theme.OpticalAmber
-                    )
+                TextButton(onClick = { viewModel.retryOpenCamera() }) {
+                    Text(text = "Retry", color = OpticalAmber)
                 }
             }
         }

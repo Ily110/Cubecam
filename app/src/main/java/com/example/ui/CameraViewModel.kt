@@ -57,6 +57,9 @@ data class CameraUiState(
     val evStops: Float = 0.0f,
     val wbPreset: WhiteBalancePreset = WhiteBalancePreset.AUTO,
     val lutIntensity: Float = 1.0f,
+    val zoomRatio: Float = 1.0f,
+    val minZoomRatio: Float = 1.0f,
+    val maxZoomRatio: Float = 4.0f,
     val aeLocked: Boolean = false,
     val afLocked: Boolean = false,
     val focusPoint: FocusPointUi? = null,
@@ -94,10 +97,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 aeLocked = aeLocked,
                 afLocked = afLocked,
                 cameraError = error,
+                minZoomRatio = cameraControllerZoomMin(),
+                maxZoomRatio = cameraControllerZoomMax(),
                 focusPoint = if (!afLocked) null else state.focusPoint
             )
         }
     }
+
+    private fun cameraControllerZoomMin(): Float = runCatching { cameraController.minZoomRatio }.getOrDefault(1f)
+    private fun cameraControllerZoomMax(): Float = runCatching { cameraController.maxZoomRatio }.getOrDefault(4f)
 
     val glRenderer = LutCameraRenderer(
         onCameraTextureReady = { st ->
@@ -115,7 +123,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val presets = lutRepo.loadPresets()
             _uiState.update { it.copy(lutPresets = presets) }
-            // Apply saved active LUT once presets are loaded
             val activeId = _uiState.value.settings.activeLutId
             if (activeId != null) {
                 presets.find { it.id == activeId }?.let { applyLutPreset(it, persist = false) }
@@ -131,6 +138,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 glRenderer.lutIntensity = saved.lutIntensity
+                glRenderer.xpanEnabled = (saved.compositionGuide == CompositionGuide.XPAN_65_24)
                 cameraController.setEisEnabled(saved.eisEnabled)
 
                 val presets = _uiState.value.lutPresets
@@ -205,6 +213,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = cameraController.isFrontCamera
+                _uiState.update {
+                    it.copy(
+                        minZoomRatio = cameraController.minZoomRatio,
+                        maxZoomRatio = cameraController.maxZoomRatio,
+                        zoomRatio = it.zoomRatio.coerceIn(cameraController.minZoomRatio, cameraController.maxZoomRatio)
+                    )
+                }
             }
         )
     }
@@ -213,6 +228,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isRecording) return
         val st = cameraSurfaceTexture ?: return
         val nextFront = !cameraController.isFrontCamera
+        cameraController.setZoomRatio(1.0f)
         cameraController.openCamera(
             surfaceTexture = st,
             front = nextFront,
@@ -221,9 +237,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = nextFront
+                _uiState.update {
+                    it.copy(
+                        zoomRatio = 1.0f,
+                        minZoomRatio = cameraController.minZoomRatio,
+                        maxZoomRatio = cameraController.maxZoomRatio
+                    )
+                }
             }
         )
-        _uiState.update { it.copy(focusPoint = null, afLocked = false) }
+        _uiState.update { it.copy(focusPoint = null, afLocked = false, zoomRatio = 1.0f) }
     }
 
     fun retryOpenCamera() {
@@ -239,6 +262,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 glRenderer.isFrontCamera = cameraController.isFrontCamera
             }
         )
+    }
+
+    // --- Hardware Zoom Actions ---
+
+    fun setZoomRatio(targetZoom: Float) {
+        val minZ = _uiState.value.minZoomRatio
+        val maxZ = _uiState.value.maxZoomRatio
+        val clamped = targetZoom.coerceIn(minZ, maxZ)
+        cameraController.setZoomRatio(clamped)
+        _uiState.update { it.copy(zoomRatio = clamped) }
+    }
+
+    fun cycleQuickZoom() {
+        val cur = _uiState.value.zoomRatio
+        val maxZ = _uiState.value.maxZoomRatio
+        val next = when {
+            cur < 1.5f && maxZ >= 2.0f -> 2.0f
+            cur < 2.5f && maxZ >= 3.0f -> 3.0f
+            else -> 1.0f
+        }
+        setZoomRatio(next)
     }
 
     // --- Manual Touch-and-Release Dial Actions ---
@@ -341,7 +385,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isCapturingPhoto = true, isShutterBlinkVisible = true) }
         soundPlayer.playShutter()
 
-        // Crisp 80ms black shutter blink
         viewModelScope.launch {
             delay(80L)
             _uiState.update { it.copy(isShutterBlinkVisible = false) }
@@ -351,10 +394,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val capW = maxOf(stream.width, stream.height).coerceAtLeast(1280)
         val capH = minOf(stream.width, stream.height).coerceAtLeast(720)
         val isPortraitScreen = displayRotationDegrees == 0 || displayRotationDegrees == 180
-        val outW = if (isPortraitScreen) capH else capW
-        val outH = if (isPortraitScreen) capW else capH
+        val isXpan = _uiState.value.settings.compositionGuide == CompositionGuide.XPAN_65_24
 
-        glRenderer.requestStillCapture(outW, outH, displayRotationDegrees) { bitmap ->
+        // True native 65:24 panoramic JPEG crop when XPan is active (1920 x 708)!
+        val outW: Int
+        val outH: Int
+        if (isXpan) {
+            outW = capW
+            outH = ((capW / LutCameraRenderer.XPAN_ASPECT).toInt() / 2) * 2
+        } else {
+            outW = if (isPortraitScreen) capH else capW
+            outH = if (isPortraitScreen) capW else capH
+        }
+
+        glRenderer.requestStillCapture(outW, outH, cropToXpan = isXpan) { bitmap ->
             if (bitmap == null) {
                 _uiState.update { it.copy(isCapturingPhoto = false) }
                 _toasts.tryEmit("Could not capture photo")
@@ -391,18 +444,58 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val stream = cameraController.streamSize
+        val longEdge = maxOf(stream.width, stream.height)
+        val shortEdge = minOf(stream.width, stream.height)
         val isPortrait = displayRotationDegrees == 0 || displayRotationDegrees == 180
-        val recW = if (isPortrait) minOf(stream.width, stream.height) else maxOf(stream.width, stream.height)
-        val recH = if (isPortrait) maxOf(stream.width, stream.height) else minOf(stream.width, stream.height)
+        val isXpan = settings.compositionGuide == CompositionGuide.XPAN_65_24
 
-        val started = videoRecorder.start(
-            width = recW,
-            height = recH,
-            bitrateMbps = settings.videoBitrateMbps,
-            fps = 30,
-            recordAudio = recordAudio,
-            orientationHint = 0
-        )
+        // True native 65:24 XPan video (1920x704 mod-16 H.264) in Landscape,
+        // with automatic fallback to 1080p baked matte bars so EVERY phone records real XPan!
+        var recW: Int
+        var recH: Int
+        var bakeBars = false
+        var started: Boolean
+
+        if (isXpan && !isPortrait) {
+            // Try genuine native 65:24 ultrawide H.264 first (1920x704)
+            recW = (longEdge / 16) * 16
+            recH = ((longEdge / LutCameraRenderer.XPAN_ASPECT).toInt() / 16) * 16
+            started = videoRecorder.start(
+                width = recW,
+                height = recH,
+                bitrateMbps = settings.videoBitrateMbps,
+                fps = 30,
+                recordAudio = recordAudio,
+                orientationHint = 0
+            )
+            if (!started) {
+                // Safe universal fallback: 1080p with baked-in cinema matte bars
+                recW = longEdge
+                recH = shortEdge
+                bakeBars = true
+                started = videoRecorder.start(
+                    width = recW,
+                    height = recH,
+                    bitrateMbps = settings.videoBitrateMbps,
+                    fps = 30,
+                    recordAudio = recordAudio,
+                    orientationHint = 0
+                )
+            }
+        } else {
+            recW = if (isPortrait) shortEdge else longEdge
+            recH = if (isPortrait) longEdge else shortEdge
+            bakeBars = isXpan // Bake real 65:24 cinema matte bars in Portrait XPan recordings
+            started = videoRecorder.start(
+                width = recW,
+                height = recH,
+                bitrateMbps = settings.videoBitrateMbps,
+                fps = 30,
+                recordAudio = recordAudio,
+                orientationHint = 0
+            )
+        }
+
         if (!started) {
             _toasts.tryEmit("Could not start video recording")
             return
@@ -410,7 +503,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         val encSurface = videoRecorder.inputSurface
         if (encSurface != null) {
-            glRenderer.attachVideoEncoderSurface(encSurface, recW, recH)
+            glRenderer.attachVideoEncoderSurface(encSurface, recW, recH, bakeXpanBars = bakeBars)
         }
         soundPlayer.playStartRecord()
         _uiState.update { it.copy(isRecording = true, recordingElapsedSec = 0L) }
@@ -532,6 +625,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setCompositionGuide(guide: CompositionGuide) {
+        glRenderer.xpanEnabled = (guide == CompositionGuide.XPAN_65_24)
         viewModelScope.launch { settingsRepo.setCompositionGuide(guide) }
     }
 

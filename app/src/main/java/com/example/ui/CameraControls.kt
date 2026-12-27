@@ -18,8 +18,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,8 +36,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,11 +56,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.WhiteBalancePreset
 import com.example.ui.theme.FocusGreen
 import com.example.ui.theme.OpticalAmber
-import com.example.ui.theme.PureBlack
 import com.example.ui.theme.RecordCrimson
 import com.example.ui.theme.ShutterWhite
 import com.example.ui.theme.TextMuted
@@ -68,7 +71,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** Top-left frosted cluster: Smiley (Live LUT Drawer) + Gear (Minimal Settings) + status badges. */
+/** Top-left frosted cluster: Smiley (Live LUT Drawer) + Gear (Minimal Settings) + Flip + Status pills. */
 @Composable
 fun TopControlCluster(
     isLutDrawerOpen: Boolean,
@@ -93,7 +96,6 @@ fun TopControlCluster(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier
     ) {
-        // Frosted Smiley icon button -> Live LUT Drawer
         IconButton(
             onClick = onSmileyClick,
             modifier = Modifier
@@ -117,7 +119,6 @@ fun TopControlCluster(
             )
         }
 
-        // Frosted Gear icon button right next to the smiley -> Settings Sheet
         IconButton(
             onClick = onSettingsClick,
             modifier = Modifier
@@ -135,7 +136,6 @@ fun TopControlCluster(
             )
         }
 
-        // Compact camera flip button (hidden during recording)
         if (!isRecording) {
             IconButton(
                 onClick = onSwitchCameraClick,
@@ -155,7 +155,6 @@ fun TopControlCluster(
             }
         }
 
-        // Subtle AE Lock pill
         if (aeLocked && !isRecording) {
             Box(
                 modifier = Modifier
@@ -171,7 +170,6 @@ fun TopControlCluster(
             }
         }
 
-        // Live recording timer pill
         if (isRecording) {
             val mins = recordingElapsedSec / 60L
             val secs = recordingElapsedSec % 60L
@@ -204,8 +202,52 @@ fun TopControlCluster(
 }
 
 /**
- * Grouped Manual Control Buttons (EV, WB, LUT Intensity) with seamless press-and-hold
- * semicircular tick-mark arc dial extending toward the viewfinder.
+ * Sleek circular zoom pill displaying live hardware zoom ratio (e.g. "1.0×", "2.0×").
+ */
+@Composable
+fun ZoomCircleButton(
+    zoomRatio: Float,
+    iconRotationDeg: Float,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val animatedRot by animateFloatAsState(
+        targetValue = iconRotationDeg,
+        animationSpec = spring(stiffness = 380f),
+        label = "zoom_rot"
+    )
+    val label = if (kotlin.math.abs(zoomRatio - zoomRatio.roundToInt()) < 0.05f) {
+        "${zoomRatio.roundToInt()}×"
+    } else {
+        String.format(Locale.US, "%.1f×", zoomRatio)
+    }
+    val isZoomed = zoomRatio > 1.05f
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(48.dp)
+            .then(
+                if (isZoomed) Modifier.frostedGlassActive(shape = CircleShape, accentBorder = OpticalAmber)
+                else Modifier.frostedGlass(shape = CircleShape)
+            )
+            .testTag("zoom_cycle_button")
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isZoomed) OpticalAmber else TextPrimary,
+            modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
+        )
+    }
+}
+
+/**
+ * Grouped Circular Manual Control Buttons (EV, WB, LUT) + floating Semicircular Arc Dial.
+ * Crucial UX guarantee: Sibling buttons NEVER unmount — they smoothly fade in place so the
+ * pressed circular button stays 100% locked under your thumb with ZERO jump or jitter!
  */
 @Composable
 fun ManualControlsCluster(
@@ -231,12 +273,68 @@ fun ManualControlsCluster(
     val lutNorm = state.lutIntensity.coerceIn(0f, 1f)
 
     val evLabel = formatEvLabel(state.evStops)
-    val wbLabel = state.wbPreset.shortLabel
+    val wbLabel = when (state.wbPreset) {
+        WhiteBalancePreset.AUTO -> "AUTO"
+        else -> "${state.wbPreset.kelvin / 100}K".replace("32K", "3.2K")
+            .replace("55K", "5.5K").replace("65K", "6.5K").replace("75K", "7.5K")
+    }
+    val wbFullLabel = state.wbPreset.shortLabel
     val lutLabel = "${(state.lutIntensity * 100f).roundToInt()}%"
 
     val evDesc = stringResource(R.string.cd_manual_ev)
     val wbDesc = stringResource(R.string.cd_manual_wb)
     val lutDesc = stringResource(R.string.cd_manual_lut)
+
+    val buttonFor: @Composable (ManualDialType) -> Unit = { type ->
+        val norm = when (type) {
+            ManualDialType.EV -> evNorm
+            ManualDialType.WB -> wbNorm
+            ManualDialType.LUT -> lutNorm
+        }
+        val label = when (type) {
+            ManualDialType.EV -> evLabel
+            ManualDialType.WB -> wbLabel
+            ManualDialType.LUT -> lutLabel
+        }
+        val desc = when (type) {
+            ManualDialType.EV -> evDesc
+            ManualDialType.WB -> wbDesc
+            ManualDialType.LUT -> lutDesc
+        }
+        CircularManualHoldButton(
+            dialType = type,
+            currentNormalized = norm,
+            valueLabel = label,
+            isActive = activeDial == type,
+            isHiddenBySibling = activeDial != null && activeDial != type,
+            isLandscape = isLandscape,
+            iconRotationDeg = animatedRot,
+            contentDesc = desc,
+            onHoldStart = { onOpenDial(type) },
+            onNormalizedChange = { nextNorm ->
+                when (type) {
+                    ManualDialType.EV -> onEvChange(-2.0f + nextNorm * 4.0f)
+                    ManualDialType.WB -> onWbChange(normalizedToWb(nextNorm))
+                    ManualDialType.LUT -> onLutIntensityChange(nextNorm)
+                }
+            },
+            onHoldRelease = onCloseDial,
+            onQuickTap = {
+                when (type) {
+                    ManualDialType.EV -> onEvChange(0.0f)
+                    ManualDialType.WB -> {
+                        val entries = WhiteBalancePreset.entries
+                        val next = entries[(entries.indexOf(state.wbPreset) + 1) % entries.size]
+                        onWbChange(next)
+                    }
+                    ManualDialType.LUT -> {
+                        val next = if (state.lutIntensity > 0.5f) 0.5f else 1.0f
+                        onLutIntensityChange(next)
+                    }
+                }
+            }
+        )
+    }
 
     val dialOverlay: @Composable () -> Unit = {
         AnimatedVisibility(
@@ -247,7 +345,7 @@ fun ManualControlsCluster(
             val dial = activeDial ?: return@AnimatedVisibility
             val (norm, readout, title) = when (dial) {
                 ManualDialType.EV -> Triple(evNorm, "$evLabel EV", stringResource(R.string.dial_ev_label))
-                ManualDialType.WB -> Triple(wbNorm, wbLabel, stringResource(R.string.dial_wb_label))
+                ManualDialType.WB -> Triple(wbNorm, wbFullLabel, stringResource(R.string.dial_wb_label))
                 ManualDialType.LUT -> Triple(lutNorm, lutLabel, stringResource(R.string.dial_lut_label))
             }
             SemicircularArcDial(
@@ -260,97 +358,59 @@ fun ManualControlsCluster(
         }
     }
 
-    val buttonContent: @Composable (ManualDialType) -> Unit = { type ->
-        val show = activeDial == null || activeDial == type
-        if (show) {
-            val label = when (type) {
-                ManualDialType.EV -> evLabel
-                ManualDialType.WB -> wbLabel
-                ManualDialType.LUT -> lutLabel
-            }
-            val desc = when (type) {
-                ManualDialType.EV -> evDesc
-                ManualDialType.WB -> wbDesc
-                ManualDialType.LUT -> lutDesc
-            }
-            ManualHoldButton(
-                dialType = type,
-                valueLabel = label,
-                isActive = activeDial == type,
-                isLandscape = isLandscape,
-                iconRotationDeg = animatedRot,
-                contentDesc = desc,
-                onHoldStart = { onOpenDial(type) },
-                onDragDelta = { delta ->
-                    when (type) {
-                        ManualDialType.EV -> onEvChange(state.evStops + delta * 4.0f)
-                        ManualDialType.WB -> {
-                            val nextNorm = (wbToNormalized(state.wbPreset) + delta * 1.4f).coerceIn(0f, 1f)
-                            onWbChange(normalizedToWb(nextNorm))
-                        }
-                        ManualDialType.LUT -> onLutIntensityChange(state.lutIntensity + delta * 1.2f)
-                    }
-                },
-                onHoldRelease = onCloseDial,
-                onQuickTap = {
-                    when (type) {
-                        ManualDialType.EV -> onEvChange(0.0f) // quick tap resets EV to 0.0
-                        ManualDialType.WB -> {
-                            val entries = WhiteBalancePreset.entries
-                            val next = entries[(entries.indexOf(state.wbPreset) + 1) % entries.size]
-                            onWbChange(next)
-                        }
-                        ManualDialType.LUT -> {
-                            val next = if (state.lutIntensity > 0.5f) 0.5f else 1.0f
-                            onLutIntensityChange(next)
-                        }
-                    }
-                }
-            )
-        }
-    }
-
+    // Wrap buttons + floating arc dial in a single Box with offset so opening the dial
+    // NEVER shifts the position of any circular button!
     if (isLandscape) {
-        // Landscape: semicircular arc extends LEFTWARD directly beside the vertical manual column
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Box(
+            contentAlignment = Alignment.CenterEnd,
             modifier = modifier
         ) {
-            dialOverlay()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .offset(x = (-66).dp)
+                    .zIndex(2f)
+            ) {
+                dialOverlay()
+            }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                buttonContent(ManualDialType.EV)
-                buttonContent(ManualDialType.WB)
-                buttonContent(ManualDialType.LUT)
+                buttonFor(ManualDialType.EV)
+                buttonFor(ManualDialType.WB)
+                buttonFor(ManualDialType.LUT)
             }
         }
     } else {
-        // Portrait: semicircular arc extends UPWARD directly above the horizontal "sleeping" row
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Box(
+            contentAlignment = Alignment.BottomCenter,
             modifier = modifier
         ) {
-            dialOverlay()
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .offset(y = (-64).dp)
+                    .zIndex(2f)
+            ) {
+                dialOverlay()
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                buttonContent(ManualDialType.EV)
-                buttonContent(ManualDialType.WB)
-                buttonContent(ManualDialType.LUT)
+                buttonFor(ManualDialType.EV)
+                buttonFor(ManualDialType.WB)
+                buttonFor(ManualDialType.LUT)
             }
         }
     }
 }
 
 /**
- * Dual-purpose Shutter Button:
+ * Dual-purpose Shutter Button with tactile spring press bounce:
  * - Tap in Photo mode: instant LUT-graded JPEG still photo + shutter click + 80ms black blink.
- * - Hold (or tap in Video mode): records 1080p 30fps MP4 with live timer.
+ * - Hold (or tap in Video mode): records 1080p 30fps MP4 (or native 65:24 XPan!) with live timer.
  */
 @Composable
 fun DualPurposeShutterButton(
@@ -363,6 +423,14 @@ fun DualPurposeShutterButton(
 ) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    var isPressed by remember { mutableStateOf(false) }
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.90f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+        label = "shutter_scale"
+    )
+
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnHoldStart by rememberUpdatedState(onHoldStart)
     val currentOnHoldEnd by rememberUpdatedState(onHoldEnd)
@@ -380,6 +448,10 @@ fun DualPurposeShutterButton(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(76.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(CircleShape)
             .border(3.dp, ShutterWhite, CircleShape)
             .background(Color(0x551C1C1E))
@@ -389,9 +461,10 @@ fun DualPurposeShutterButton(
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
+                    isPressed = true
                     var holdTriggered = false
                     val holdJob = scope.launch {
-                        delay(320L)
+                        delay(300L)
                         if (!currentRecording) {
                             holdTriggered = true
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -403,6 +476,7 @@ fun DualPurposeShutterButton(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id }
                         if (change == null || !change.pressed) {
+                            isPressed = false
                             holdJob.cancel()
                             if (holdTriggered) {
                                 currentOnHoldEnd()
@@ -416,12 +490,20 @@ fun DualPurposeShutterButton(
                 }
             }
     ) {
-        val innerSize = if (isRecording) 30.dp else 58.dp
-        val innerShape = if (isRecording) RoundedCornerShape(8.dp) else CircleShape
+        val innerSize by animateFloatAsState(
+            targetValue = if (isRecording) 30f else 58f,
+            animationSpec = spring(dampingRatio = 0.7f, stiffness = 520f),
+            label = "shutter_inner_size"
+        )
+        val innerCorner by animateFloatAsState(
+            targetValue = if (isRecording) 8f else 29f,
+            animationSpec = spring(dampingRatio = 0.7f, stiffness = 520f),
+            label = "shutter_inner_corner"
+        )
         Box(
             modifier = Modifier
-                .size(innerSize)
-                .clip(innerShape)
+                .size(innerSize.dp)
+                .clip(RoundedCornerShape(innerCorner.dp))
                 .background(innerColor)
         )
     }
@@ -523,12 +605,13 @@ fun EisTogglePill(
     }
 }
 
-/** Compact Photo / Video mode switch pill so users can either hold shutter or switch modes. */
+/** Compact Photo / Video mode switch pill. */
 @Composable
 fun ModeSwitchStrip(
     currentMode: CaptureMode,
     onSelectMode: (CaptureMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -555,7 +638,7 @@ fun ModeSwitchStrip(
                     )
                     .heightIn(min = 48.dp)
                     .testTag("mode_${mode.name.lowercase(Locale.US)}")
-                    .clickable { onSelectMode(mode) }
+                    .clickable(enabled = enabled) { onSelectMode(mode) }
                     .padding(horizontal = 14.dp, vertical = 6.dp)
             ) {
                 Text(

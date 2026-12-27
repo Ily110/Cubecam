@@ -8,6 +8,7 @@ import android.opengl.GLES30
  * - Fallback: OpenGL ES 2.0 (#version 100) for maximum compatibility with emulators / legacy drivers.
  *
  * Uses a tiled 2D RGBA8 atlas for 3D .cube LUT lookup: only 2 texture fetches + 1 mix() per pixel.
+ * Also supports baked-in 65:24 XPan cinema matte masking directly in the shader for true playback.
  */
 object GlShaders {
 
@@ -18,9 +19,11 @@ object GlShaders {
         uniform mat4 uTexMatrix;
         uniform mat4 uMvpMatrix;
         out vec2 vTexCoord;
+        out vec2 vScreenUv;
         void main() {
             gl_Position = uMvpMatrix * aPosition;
             vTexCoord = (uTexMatrix * aTexCoord).xy;
+            vScreenUv = gl_Position.xy * 0.5 + 0.5;
         }
     """.trimIndent()
 
@@ -30,6 +33,7 @@ object GlShaders {
         precision mediump float;
 
         in vec2 vTexCoord;
+        in vec2 vScreenUv;
         layout(location = 0) out vec4 fragColor;
 
         uniform samplerExternalOES uCameraTex;
@@ -41,6 +45,8 @@ object GlShaders {
         uniform float uLutIntensity;
         uniform float uEvScale;
         uniform vec3 uWbGain;
+        uniform float uXpanMask;
+        uniform vec4 uXpanRect;
 
         vec3 applyCubeLut(vec3 color) {
             float n = uLutSize;
@@ -66,8 +72,14 @@ object GlShaders {
         }
 
         void main() {
+            if (uXpanMask > 0.5) {
+                if (vScreenUv.x < uXpanRect.x || vScreenUv.x > uXpanRect.z ||
+                    vScreenUv.y < uXpanRect.y || vScreenUv.y > uXpanRect.w) {
+                    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
+            }
             vec3 color = texture(uCameraTex, vTexCoord).rgb;
-            // Real-time White Balance & EV stops applied cleanly prior to LUT grading
             color = clamp(color * uWbGain * uEvScale, 0.0, 1.0);
             if (uHasLut > 0.5 && uLutIntensity > 0.001) {
                 vec3 graded = applyCubeLut(color);
@@ -83,9 +95,11 @@ object GlShaders {
         uniform mat4 uTexMatrix;
         uniform mat4 uMvpMatrix;
         varying vec2 vTexCoord;
+        varying vec2 vScreenUv;
         void main() {
             gl_Position = uMvpMatrix * aPosition;
             vTexCoord = (uTexMatrix * aTexCoord).xy;
+            vScreenUv = gl_Position.xy * 0.5 + 0.5;
         }
     """.trimIndent()
 
@@ -94,6 +108,7 @@ object GlShaders {
         precision mediump float;
 
         varying vec2 vTexCoord;
+        varying vec2 vScreenUv;
 
         uniform samplerExternalOES uCameraTex;
         uniform sampler2D uLutTex;
@@ -104,6 +119,8 @@ object GlShaders {
         uniform float uLutIntensity;
         uniform float uEvScale;
         uniform vec3 uWbGain;
+        uniform float uXpanMask;
+        uniform vec4 uXpanRect;
 
         vec3 applyCubeLut(vec3 color) {
             float n = uLutSize;
@@ -129,6 +146,13 @@ object GlShaders {
         }
 
         void main() {
+            if (uXpanMask > 0.5) {
+                if (vScreenUv.x < uXpanRect.x || vScreenUv.x > uXpanRect.z ||
+                    vScreenUv.y < uXpanRect.y || vScreenUv.y > uXpanRect.w) {
+                    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+                    return;
+                }
+            }
             vec3 color = texture2D(uCameraTex, vTexCoord).rgb;
             color = clamp(color * uWbGain * uEvScale, 0.0, 1.0);
             if (uHasLut > 0.5 && uLutIntensity > 0.001) {
