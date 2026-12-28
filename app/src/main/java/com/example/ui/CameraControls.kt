@@ -1,11 +1,9 @@
 package com.example.ui
 
 import android.graphics.Bitmap
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,7 +53,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.data.WhiteBalancePreset
 import com.example.ui.theme.FocusGreen
@@ -69,9 +65,13 @@ import com.example.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Top-left frosted cluster: Smiley (Live LUT Drawer) + Gear (Minimal Settings) + Flip + Status pills. */
+/**
+ * Clean, zero-lag top control cluster: Smiley (Live LUT Drawer), Settings gear, Flip camera,
+ * plus crisp hardware AE / REC status pills.
+ */
 @Composable
 fun TopControlCluster(
     isLutDrawerOpen: Boolean,
@@ -87,7 +87,7 @@ fun TopControlCluster(
 ) {
     val animatedRot by animateFloatAsState(
         targetValue = iconRotationDeg,
-        animationSpec = spring(stiffness = 380f),
+        animationSpec = tween(durationMillis = 160),
         label = "top_icon_rot"
     )
 
@@ -114,7 +114,7 @@ fun TopControlCluster(
                 contentDescription = stringResource(R.string.cd_open_lut_drawer),
                 tint = if (isLutDrawerOpen || hasActiveLut) OpticalAmber else TextPrimary,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(21.dp)
                     .graphicsLayer { rotationZ = animatedRot }
             )
         }
@@ -131,7 +131,7 @@ fun TopControlCluster(
                 contentDescription = stringResource(R.string.cd_open_settings),
                 tint = TextPrimary,
                 modifier = Modifier
-                    .size(21.dp)
+                    .size(20.dp)
                     .graphicsLayer { rotationZ = animatedRot }
             )
         }
@@ -178,7 +178,7 @@ fun TopControlCluster(
                 modifier = Modifier
                     .frostedGlass(
                         shape = RoundedCornerShape(50),
-                        fillColor = Color(0xC91C1C1E),
+                        fillColor = Color(0xD90E0E10),
                         borderColor = RecordCrimson.copy(alpha = 0.85f)
                     )
                     .padding(horizontal = 10.dp, vertical = 5.dp)
@@ -186,9 +186,8 @@ fun TopControlCluster(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(RecordCrimson)
+                        .size(7.dp)
+                        .background(RecordCrimson, CircleShape)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
@@ -201,9 +200,7 @@ fun TopControlCluster(
     }
 }
 
-/**
- * Sleek circular zoom pill displaying live hardware zoom ratio (e.g. "1.0×", "2.0×").
- */
+/** Crisp circular hardware zoom button ("1×" / "2×" / "3×"). */
 @Composable
 fun ZoomCircleButton(
     zoomRatio: Float,
@@ -214,10 +211,10 @@ fun ZoomCircleButton(
 ) {
     val animatedRot by animateFloatAsState(
         targetValue = iconRotationDeg,
-        animationSpec = spring(stiffness = 380f),
+        animationSpec = tween(durationMillis = 160),
         label = "zoom_rot"
     )
-    val label = if (kotlin.math.abs(zoomRatio - zoomRatio.roundToInt()) < 0.05f) {
+    val label = if (abs(zoomRatio - zoomRatio.roundToInt()) < 0.05f) {
         "${zoomRatio.roundToInt()}×"
     } else {
         String.format(Locale.US, "%.1f×", zoomRatio)
@@ -245,172 +242,97 @@ fun ZoomCircleButton(
 }
 
 /**
- * Grouped Circular Manual Control Buttons (EV, WB, LUT) + floating Semicircular Arc Dial.
- * Crucial UX guarantee: Sibling buttons NEVER unmount — they smoothly fade in place so the
- * pressed circular button stays 100% locked under your thumb with ZERO jump or jitter!
+ * Clean circular manual parameter buttons (EV, WB, LUT).
+ * Tap once to open the full-screen-width HemisphereArcDial above (Portrait) or left (Landscape).
  */
 @Composable
-fun ManualControlsCluster(
-    state: CameraUiState,
+fun ManualButtonsStrip(
+    evStops: Float,
+    wbPreset: WhiteBalancePreset,
+    lutIntensity: Float,
+    activeDial: ManualDialType?,
     isLandscape: Boolean,
     iconRotationDeg: Float,
-    onOpenDial: (ManualDialType) -> Unit,
-    onCloseDial: () -> Unit,
-    onEvChange: (Float) -> Unit,
-    onWbChange: (WhiteBalancePreset) -> Unit,
-    onLutIntensityChange: (Float) -> Unit,
+    onToggleDial: (ManualDialType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeDial = state.activeDial
     val animatedRot by animateFloatAsState(
         targetValue = iconRotationDeg,
-        animationSpec = spring(stiffness = 380f),
+        animationSpec = tween(durationMillis = 160),
         label = "manual_rot"
     )
 
-    val evNorm = ((state.evStops + 2.0f) / 4.0f).coerceIn(0f, 1f)
-    val wbNorm = wbToNormalized(state.wbPreset)
-    val lutNorm = state.lutIntensity.coerceIn(0f, 1f)
-
-    val evLabel = formatEvLabel(state.evStops)
-    val wbLabel = when (state.wbPreset) {
+    val evLabel = formatEvLabel(evStops)
+    val wbLabel = when (wbPreset) {
         WhiteBalancePreset.AUTO -> "AUTO"
-        else -> "${state.wbPreset.kelvin / 100}K".replace("32K", "3.2K")
-            .replace("55K", "5.5K").replace("65K", "6.5K").replace("75K", "7.5K")
+        else -> "${wbPreset.kelvin / 100}K"
+            .replace("32K", "3.2K")
+            .replace("55K", "5.5K")
+            .replace("65K", "6.5K")
+            .replace("75K", "7.5K")
     }
-    val wbFullLabel = state.wbPreset.shortLabel
-    val lutLabel = "${(state.lutIntensity * 100f).roundToInt()}%"
+    val lutLabel = "${(lutIntensity * 100f).roundToInt()}%"
 
     val evDesc = stringResource(R.string.cd_manual_ev)
     val wbDesc = stringResource(R.string.cd_manual_wb)
     val lutDesc = stringResource(R.string.cd_manual_lut)
 
-    val buttonFor: @Composable (ManualDialType) -> Unit = { type ->
-        val norm = when (type) {
-            ManualDialType.EV -> evNorm
-            ManualDialType.WB -> wbNorm
-            ManualDialType.LUT -> lutNorm
-        }
-        val label = when (type) {
-            ManualDialType.EV -> evLabel
-            ManualDialType.WB -> wbLabel
-            ManualDialType.LUT -> lutLabel
-        }
-        val desc = when (type) {
-            ManualDialType.EV -> evDesc
-            ManualDialType.WB -> wbDesc
-            ManualDialType.LUT -> lutDesc
-        }
-        CircularManualHoldButton(
-            dialType = type,
-            currentNormalized = norm,
-            valueLabel = label,
-            isActive = activeDial == type,
-            isHiddenBySibling = activeDial != null && activeDial != type,
-            isLandscape = isLandscape,
+    val content: @Composable () -> Unit = {
+        CircularManualButton(
+            dialType = ManualDialType.EV,
+            valueLabel = evLabel,
+            shortTitle = "EV",
+            isActive = activeDial == ManualDialType.EV,
+            isDimmed = activeDial != null && activeDial != ManualDialType.EV,
             iconRotationDeg = animatedRot,
-            contentDesc = desc,
-            onHoldStart = { onOpenDial(type) },
-            onNormalizedChange = { nextNorm ->
-                when (type) {
-                    ManualDialType.EV -> onEvChange(-2.0f + nextNorm * 4.0f)
-                    ManualDialType.WB -> onWbChange(normalizedToWb(nextNorm))
-                    ManualDialType.LUT -> onLutIntensityChange(nextNorm)
-                }
-            },
-            onHoldRelease = onCloseDial,
-            onQuickTap = {
-                when (type) {
-                    ManualDialType.EV -> onEvChange(0.0f)
-                    ManualDialType.WB -> {
-                        val entries = WhiteBalancePreset.entries
-                        val next = entries[(entries.indexOf(state.wbPreset) + 1) % entries.size]
-                        onWbChange(next)
-                    }
-                    ManualDialType.LUT -> {
-                        val next = if (state.lutIntensity > 0.5f) 0.5f else 1.0f
-                        onLutIntensityChange(next)
-                    }
-                }
-            }
+            contentDesc = evDesc,
+            onClick = { onToggleDial(ManualDialType.EV) }
+        )
+        CircularManualButton(
+            dialType = ManualDialType.WB,
+            valueLabel = wbLabel,
+            shortTitle = "WB",
+            isActive = activeDial == ManualDialType.WB,
+            isDimmed = activeDial != null && activeDial != ManualDialType.WB,
+            iconRotationDeg = animatedRot,
+            contentDesc = wbDesc,
+            onClick = { onToggleDial(ManualDialType.WB) }
+        )
+        CircularManualButton(
+            dialType = ManualDialType.LUT,
+            valueLabel = lutLabel,
+            shortTitle = "LUT",
+            isActive = activeDial == ManualDialType.LUT,
+            isDimmed = activeDial != null && activeDial != ManualDialType.LUT,
+            iconRotationDeg = animatedRot,
+            contentDesc = lutDesc,
+            onClick = { onToggleDial(ManualDialType.LUT) }
         )
     }
 
-    val dialOverlay: @Composable () -> Unit = {
-        AnimatedVisibility(
-            visible = activeDial != null,
-            enter = fadeIn(),
-            exit = fadeOut()
-        ) {
-            val dial = activeDial ?: return@AnimatedVisibility
-            val (norm, readout, title) = when (dial) {
-                ManualDialType.EV -> Triple(evNorm, "$evLabel EV", stringResource(R.string.dial_ev_label))
-                ManualDialType.WB -> Triple(wbNorm, wbFullLabel, stringResource(R.string.dial_wb_label))
-                ManualDialType.LUT -> Triple(lutNorm, lutLabel, stringResource(R.string.dial_lut_label))
-            }
-            SemicircularArcDial(
-                dialType = dial,
-                normalizedValue = norm,
-                readoutText = readout,
-                titleText = title,
-                isLandscape = isLandscape
-            )
-        }
-    }
-
-    // Wrap buttons + floating arc dial in a single Box with offset so opening the dial
-    // NEVER shifts the position of any circular button!
     if (isLandscape) {
-        Box(
-            contentAlignment = Alignment.CenterEnd,
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = modifier
         ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .offset(x = (-66).dp)
-                    .zIndex(2f)
-            ) {
-                dialOverlay()
-            }
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                buttonFor(ManualDialType.EV)
-                buttonFor(ManualDialType.WB)
-                buttonFor(ManualDialType.LUT)
-            }
+            content()
         }
     } else {
-        Box(
-            contentAlignment = Alignment.BottomCenter,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
             modifier = modifier
         ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .offset(y = (-64).dp)
-                    .zIndex(2f)
-            ) {
-                dialOverlay()
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                buttonFor(ManualDialType.EV)
-                buttonFor(ManualDialType.WB)
-                buttonFor(ManualDialType.LUT)
-            }
+            content()
         }
     }
 }
 
 /**
- * Dual-purpose Shutter Button with tactile spring press bounce:
- * - Tap in Photo mode: instant LUT-graded JPEG still photo + shutter click + 80ms black blink.
- * - Hold (or tap in Video mode): records 1080p 30fps MP4 (or native 65:24 XPan!) with live timer.
+ * Tactile hardware dual-purpose shutter button:
+ * - Tap in Photo mode: instant LUT-graded JPEG still photo + shutter click + 80ms blink.
+ * - Hold (or tap in Video mode): records 1080p 30fps MP4 (or native 65:24 XPan!).
  */
 @Composable
 fun DualPurposeShutterButton(
@@ -426,8 +348,8 @@ fun DualPurposeShutterButton(
     var isPressed by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.90f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.55f, stiffness = 700f),
+        targetValue = if (isPressed) 0.91f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 750f),
         label = "shutter_scale"
     )
 
@@ -452,9 +374,8 @@ fun DualPurposeShutterButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(CircleShape)
+            .background(Color(0x660A0A0C), CircleShape)
             .border(3.dp, ShutterWhite, CircleShape)
-            .background(Color(0x551C1C1E))
             .testTag("shutter_button")
             .semantics { contentDescription = desc }
             .pointerInput(Unit) {
@@ -492,24 +413,23 @@ fun DualPurposeShutterButton(
     ) {
         val innerSize by animateFloatAsState(
             targetValue = if (isRecording) 30f else 58f,
-            animationSpec = spring(dampingRatio = 0.7f, stiffness = 520f),
+            animationSpec = tween(durationMillis = 150),
             label = "shutter_inner_size"
         )
         val innerCorner by animateFloatAsState(
             targetValue = if (isRecording) 8f else 29f,
-            animationSpec = spring(dampingRatio = 0.7f, stiffness = 520f),
+            animationSpec = tween(durationMillis = 150),
             label = "shutter_inner_corner"
         )
         Box(
             modifier = Modifier
                 .size(innerSize.dp)
-                .clip(RoundedCornerShape(innerCorner.dp))
-                .background(innerColor)
+                .background(innerColor, RoundedCornerShape(innerCorner.dp))
         )
     }
 }
 
-/** Circular frosted gallery preview button opening the last capture in the system gallery. */
+/** Circular gallery thumbnail button opening the last capture. */
 @Composable
 fun GalleryPreviewButton(
     thumbnail: Bitmap?,
@@ -519,14 +439,14 @@ fun GalleryPreviewButton(
 ) {
     val animatedRot by animateFloatAsState(
         targetValue = iconRotationDeg,
-        animationSpec = spring(stiffness = 380f),
+        animationSpec = tween(durationMillis = 160),
         label = "gallery_rot"
     )
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(52.dp)
-            .frostedGlass(shape = CircleShape, borderColor = Color(0x66FFFFFF))
+            .size(50.dp)
+            .frostedGlass(shape = CircleShape, borderColor = Color(0x52FFFFFF))
             .testTag("gallery_preview_button")
             .semantics { contentDescription = "Open last capture in gallery" }
             .clickable(onClick = onClick)
@@ -546,14 +466,14 @@ fun GalleryPreviewButton(
                 contentDescription = stringResource(R.string.cd_gallery_preview),
                 tint = TextSecondary,
                 modifier = Modifier
-                    .size(22.dp)
+                    .size(20.dp)
                     .graphicsLayer { rotationZ = animatedRot }
             )
         }
     }
 }
 
-/** Quick EIS On/Off frosted pill matching the bottom shutter bar. */
+/** Minimal EIS toggle pill. */
 @Composable
 fun EisTogglePill(
     eisEnabled: Boolean,
@@ -563,7 +483,7 @@ fun EisTogglePill(
 ) {
     val animatedRot by animateFloatAsState(
         targetValue = iconRotationDeg,
-        animationSpec = spring(stiffness = 380f),
+        animationSpec = tween(durationMillis = 160),
         label = "eis_rot"
     )
     val shape = RoundedCornerShape(50)
@@ -592,8 +512,7 @@ fun EisTogglePill(
             Box(
                 modifier = Modifier
                     .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (eisEnabled) FocusGreen else TextMuted)
+                    .background(if (eisEnabled) FocusGreen else TextMuted, CircleShape)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
@@ -605,7 +524,7 @@ fun EisTogglePill(
     }
 }
 
-/** Compact Photo / Video mode switch pill. */
+/** Minimal Photo / Video mode switch strip. */
 @Composable
 fun ModeSwitchStrip(
     currentMode: CaptureMode,
@@ -629,9 +548,7 @@ fun ModeSwitchStrip(
                 modifier = Modifier
                     .then(
                         if (selected) {
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(OpticalAmber.copy(alpha = 0.22f))
+                            Modifier.background(OpticalAmber.copy(alpha = 0.2f), RoundedCornerShape(50))
                         } else {
                             Modifier
                         }

@@ -55,6 +55,8 @@ data class CameraUiState(
     val isCapturingPhoto: Boolean = false,
     val activeDial: ManualDialType? = null,
     val evStops: Float = 0.0f,
+    val minEvStops: Float = -2.0f,
+    val maxEvStops: Float = 2.0f,
     val wbPreset: WhiteBalancePreset = WhiteBalancePreset.AUTO,
     val lutIntensity: Float = 1.0f,
     val zoomRatio: Float = 1.0f,
@@ -91,7 +93,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var displayRotationDegrees = 0
     private var focusSeq = 0
 
-    val cameraController = Camera2Controller(application) { aeLocked, afLocked, error ->
+    val cameraController: Camera2Controller = Camera2Controller(application) { aeLocked, afLocked, error ->
         _uiState.update { state ->
             state.copy(
                 aeLocked = aeLocked,
@@ -99,6 +101,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraError = error,
                 minZoomRatio = cameraControllerZoomMin(),
                 maxZoomRatio = cameraControllerZoomMax(),
+                minEvStops = cameraControllerEvMin(),
+                maxEvStops = cameraControllerEvMax(),
                 focusPoint = if (!afLocked) null else state.focusPoint
             )
         }
@@ -106,6 +110,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun cameraControllerZoomMin(): Float = runCatching { cameraController.minZoomRatio }.getOrDefault(1f)
     private fun cameraControllerZoomMax(): Float = runCatching { cameraController.maxZoomRatio }.getOrDefault(4f)
+    private fun cameraControllerEvMin(): Float = runCatching { cameraController.minEvStops }.getOrDefault(-2f)
+    private fun cameraControllerEvMax(): Float = runCatching { cameraController.maxEvStops }.getOrDefault(2f)
 
     val glRenderer = LutCameraRenderer(
         onCameraTextureReady = { st ->
@@ -217,6 +223,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         minZoomRatio = cameraController.minZoomRatio,
                         maxZoomRatio = cameraController.maxZoomRatio,
+                        minEvStops = cameraController.minEvStops,
+                        maxEvStops = cameraController.maxEvStops,
+                        evStops = it.evStops.coerceIn(cameraController.minEvStops, cameraController.maxEvStops),
                         zoomRatio = it.zoomRatio.coerceIn(cameraController.minZoomRatio, cameraController.maxZoomRatio)
                     )
                 }
@@ -285,14 +294,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         setZoomRatio(next)
     }
 
-    // --- Manual Touch-and-Release Dial Actions ---
+    // --- Manual Tap-to-Open Hemisphere Dial Actions ---
+
+    fun toggleDial(type: ManualDialType) {
+        _uiState.update { cur ->
+            val next = if (cur.activeDial == type) null else type
+            cur.copy(activeDial = next, isLutDrawerOpen = false)
+        }
+    }
 
     fun openDial(type: ManualDialType) {
-        _uiState.update { it.copy(activeDial = type) }
+        _uiState.update { it.copy(activeDial = type, isLutDrawerOpen = false) }
     }
 
     fun closeDial() {
         val closing = _uiState.value.activeDial
+        if (closing == null) return
+        cameraController.setEvAdjusting(false)
         _uiState.update { it.copy(activeDial = null) }
         if (closing == ManualDialType.LUT) {
             viewModelScope.launch {
@@ -301,19 +319,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onDialDragStarted() {
+        if (_uiState.value.activeDial == ManualDialType.EV) {
+            cameraController.setEvAdjusting(true)
+        }
+    }
+
+    fun onDialDragFinished() {
+        closeDial()
+    }
+
+    /** Real Camera2 hardware exposure compensation — ZERO fake shader darkening! */
     fun setEvStops(ev: Float) {
-        val clamped = (kotlin.math.round(ev * 10f) / 10f).coerceIn(-2.0f, 2.0f)
-        glRenderer.evStops = clamped
+        val minEv = _uiState.value.minEvStops
+        val maxEv = _uiState.value.maxEvStops
+        val clamped = (kotlin.math.round(ev * 10f) / 10f).coerceIn(minEv, maxEv)
+        if (clamped == _uiState.value.evStops) return
+        glRenderer.evStops = 0f
+        cameraController.setExposureCompensationStops(clamped)
         _uiState.update { it.copy(evStops = clamped) }
     }
 
     fun setWhiteBalance(preset: WhiteBalancePreset) {
+        if (preset == _uiState.value.wbPreset) return
         glRenderer.wbKelvin = preset.kelvin
         _uiState.update { it.copy(wbPreset = preset) }
     }
 
     fun setLutIntensity(intensity: Float) {
-        val clamped = intensity.coerceIn(0f, 1f)
+        val clamped = (kotlin.math.round(intensity * 100f) / 100f).coerceIn(0f, 1f)
+        if (clamped == _uiState.value.lutIntensity) return
         glRenderer.lutIntensity = clamped
         _uiState.update { it.copy(lutIntensity = clamped) }
     }
@@ -321,6 +356,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // --- Focus-Only Tap Lock (FLAG_AF) ---
 
     fun onPreviewTap(normX: Float, normY: Float) {
+        if (_uiState.value.activeDial != null) {
+            closeDial()
+            return
+        }
         if (_uiState.value.isLutDrawerOpen) {
             _uiState.update { it.copy(isLutDrawerOpen = false) }
             return
@@ -396,12 +435,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val isPortraitScreen = displayRotationDegrees == 0 || displayRotationDegrees == 180
         val isXpan = _uiState.value.settings.compositionGuide == CompositionGuide.XPAN_65_24
 
-        // True native 65:24 panoramic JPEG crop when XPan is active (1920 x 708)!
+        // True XPan panoramic JPEG crop matching the phone's physical bar orientation:
+        // Portrait = vertical 24:65 (708 x 1920), Landscape = horizontal 65:24 (1920 x 708)
         val outW: Int
         val outH: Int
         if (isXpan) {
-            outW = capW
-            outH = ((capW / LutCameraRenderer.XPAN_ASPECT).toInt() / 2) * 2
+            val shortXpan = ((capW / LutCameraRenderer.XPAN_ASPECT).toInt() / 2) * 2
+            if (isPortraitScreen) {
+                outW = shortXpan
+                outH = capW
+            } else {
+                outW = capW
+                outH = shortXpan
+            }
         } else {
             outW = if (isPortraitScreen) capH else capW
             outH = if (isPortraitScreen) capW else capH

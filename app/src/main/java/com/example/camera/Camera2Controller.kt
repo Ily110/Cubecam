@@ -55,7 +55,21 @@ class Camera2Controller(
         private set
     var maxZoomRatio: Float = 4.0f
         private set
+    var minEvIndex: Int = -20
+        private set
+    var maxEvIndex: Int = 20
+        private set
+    var evStepFloat: Float = 0.1f
+        private set
+    var minEvStops: Float = -2.0f
+        private set
+    var maxEvStops: Float = 2.0f
+        private set
+    var evSupported: Boolean = false
+        private set
 
+    @Volatile private var currentEvIndex: Int = 0
+    @Volatile private var evAdjusting: Boolean = false
     @Volatile private var currentZoomRatio: Float = 1.0f
     @Volatile private var eisEnabled: Boolean = true
     @Volatile private var aeLocked: Boolean = false
@@ -138,6 +152,26 @@ class Camera2Controller(
                     .coerceIn(1.0f, 8.0f)
             }
             currentZoomRatio = currentZoomRatio.coerceIn(minZoomRatio, maxZoomRatio)
+
+            // Read REAL hardware EV compensation range & step (e.g. Exynos 850: -20..+20 at 0.1 EV)
+            val aeRange = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+            val aeStep = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)
+            if (aeRange != null && aeStep != null && aeRange.upper > aeRange.lower && aeStep.denominator != 0) {
+                minEvIndex = aeRange.lower
+                maxEvIndex = aeRange.upper
+                evStepFloat = aeStep.toFloat().coerceAtLeast(0.01f)
+                minEvStops = minEvIndex * evStepFloat
+                maxEvStops = maxEvIndex * evStepFloat
+                evSupported = true
+            } else {
+                minEvIndex = 0
+                maxEvIndex = 0
+                evStepFloat = 0.1f
+                minEvStops = -2.0f
+                maxEvStops = 2.0f
+                evSupported = false
+            }
+            currentEvIndex = currentEvIndex.coerceIn(minEvIndex, maxEvIndex)
 
             val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             eisSupported = stabModes?.contains(
@@ -264,6 +298,7 @@ class Camera2Controller(
                     else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
                 applyZoomToBuilder(this, currentZoomRatio)
+                applyEvToBuilder(this, currentEvIndex)
             }
             requestBuilder = builder
             aeLocked = false
@@ -340,14 +375,71 @@ class Camera2Controller(
     fun lockAutoExposure() {
         if (!::camHandler.isInitialized) return
         camHandler.post {
+            if (evAdjusting) return@post
             val session = captureSession ?: return@post
             val builder = requestBuilder ?: return@post
             builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            applyEvToBuilder(builder, currentEvIndex)
             aeLocked = true
             runCatching {
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
             }
             onStateChanged(aeLocked, afLocked, null)
+        }
+    }
+
+    /**
+     * Real hardware Camera2 exposure compensation (adjusts sensor ISO / shutter speed via ISP).
+     * Only issues a new repeating request when the integer hardware EV index actually changes.
+     */
+    fun setExposureCompensationStops(stops: Float) {
+        if (!evSupported) return
+        val targetIndex = kotlin.math.round(stops / evStepFloat).toInt()
+            .coerceIn(minEvIndex, maxEvIndex)
+        if (targetIndex == currentEvIndex && !evAdjusting) return
+        val changed = targetIndex != currentEvIndex
+        currentEvIndex = targetIndex
+        if (!changed || !::camHandler.isInitialized) return
+
+        camHandler.removeCallbacks(lockAeRunnable)
+        camHandler.post {
+            val session = captureSession ?: return@post
+            val builder = requestBuilder ?: return@post
+            // AE must be unlocked so the ISP actually converges to the new real exposure index
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+            applyEvToBuilder(builder, currentEvIndex)
+            val wasLocked = aeLocked
+            aeLocked = false
+            runCatching {
+                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+            }
+            if (wasLocked) {
+                onStateChanged(false, afLocked, null)
+            }
+            if (!evAdjusting) {
+                camHandler.removeCallbacks(lockAeRunnable)
+                camHandler.postDelayed(lockAeRunnable, 650L)
+            }
+        }
+    }
+
+    fun setEvAdjusting(active: Boolean) {
+        evAdjusting = active
+        if (!::camHandler.isInitialized) return
+        camHandler.removeCallbacks(lockAeRunnable)
+        if (!active) {
+            // Allow ISP to finish converging to real EV, then lock AE cleanly so exposure never drifts
+            camHandler.postDelayed(lockAeRunnable, 650L)
+        }
+    }
+
+    private fun applyEvToBuilder(builder: CaptureRequest.Builder, evIndex: Int) {
+        if (evSupported) {
+            val clamped = evIndex.coerceIn(minEvIndex, maxEvIndex)
+            runCatching {
+                builder.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, clamped)
+            }
         }
     }
 
@@ -447,6 +539,7 @@ class Camera2Controller(
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
+                    applyEvToBuilder(this, currentEvIndex)
                     session.capture(build(), captureCallback, camHandler)
                 }
             }
@@ -468,7 +561,7 @@ class Camera2Controller(
             runCatching {
                 val cancelReq = cameraDevice?.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)?.apply {
                     targetSurface?.let { addTarget(it) }
-                    set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    set(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
                     set(
@@ -477,6 +570,7 @@ class Camera2Controller(
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
+                    applyEvToBuilder(this, currentEvIndex)
                 }
                 if (cancelReq != null) session.capture(cancelReq.build(), captureCallback, camHandler)
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)

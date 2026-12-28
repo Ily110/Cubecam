@@ -6,8 +6,11 @@ import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -32,7 +35,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,9 +46,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.ui.theme.OpticalAmber
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextPrimary
@@ -51,12 +60,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Main CubeCam full-bleed viewfinder screen:
- * - SurfaceView buffer matches ACTUAL screen orientation & aspect ratio at 720p/540p short-edge
- *   so the preview is NEVER stretched in Portrait OR Landscape!
- * - Combined multi-touch gesture handler: single-tap -> AF-only lock, two-finger pinch -> smooth Zoom.
- * - Portrait: Bottom shutter bar + horizontal circular manual buttons directly above it.
- * - Landscape: Vertical right-edge shutter bar + vertical circular manual column to its left.
+ * Main CubeCam full-bleed viewfinder screen tuned for silky smooth Exynos 850 performance:
+ * - Zero-stretch SurfaceView matching exact screen aspect & orientation (no resize flicker).
+ * - Tap circular EV/WB/LUT button once -> full-width HemisphereArcDial opens directly above
+ *   (Portrait) or left (Landscape); touch & drag anywhere on the hemisphere; release to fade out.
+ * - Real hardware Camera2 EV compensation (no fake shader darkening!).
+ * - XPan matte bars stay locked to the phone's physical long edges (vertical in Portrait,
+ *   horizontal top/bottom in Landscape).
  */
 @Composable
 fun CameraScreen(
@@ -79,28 +89,37 @@ fun CameraScreen(
         }
     }
 
-    val openGallery: () -> Unit = {
-        val uri = state.lastMediaUri
-        val intent = if (uri != null) {
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, if (uri.toString().contains("video")) "video/*" else "image/*")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val openGallery: () -> Unit = remember(state.lastMediaUri) {
+        {
+            val uri = state.lastMediaUri
+            val intent = if (uri != null) {
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, if (uri.toString().contains("video")) "video/*" else "image/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW).apply {
+                    type = "image/*"
+                }
             }
-        } else {
-            Intent(Intent.ACTION_VIEW).apply {
-                type = "image/*"
-            }
+            runCatching { context.startActivity(intent) }
         }
-        runCatching { context.startActivity(intent) }
     }
 
     val previewRes = state.settings.previewResolution
     val currentZoomRef by rememberUpdatedState(state.zoomRatio)
     val minZoomRef by rememberUpdatedState(state.minZoomRatio)
     val maxZoomRef by rememberUpdatedState(state.maxZoomRatio)
+
+    // Track last active dial so the hemisphere renders cleanly during fadeOut animation
+    var lastDialType by remember { mutableStateOf(ManualDialType.EV) }
+    if (state.activeDial != null) {
+        lastDialType = state.activeDial!!
+    }
+
     val auxControlsAlpha by animateFloatAsState(
         targetValue = if (state.activeDial == null) 1f else 0f,
-        animationSpec = spring(stiffness = 650f),
+        animationSpec = tween(durationMillis = 140),
         label = "aux_controls_alpha"
     )
 
@@ -113,7 +132,6 @@ fun CameraScreen(
         val viewWpx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val viewHpx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
-        // Exact aspect-matched 720p/540p buffer so SurfaceFlinger NEVER stretches the image!
         val shortTarget = minOf(previewRes.width, previewRes.height).toFloat()
         val bufW: Int
         val bufH: Int
@@ -127,7 +145,7 @@ fun CameraScreen(
             bufH = (((viewHpx * scale).roundToInt() / 2) * 2).coerceAtLeast(2)
         }
 
-        // 1. Live OpenGL ES 3.0 SurfaceView viewfinder (orientation-matched aspect, ZERO stretching!)
+        // 1. Live OpenGL ES 3.0 SurfaceView viewfinder (orientation-matched aspect, zero resize flicker)
         key(previewRes) {
             AndroidView(
                 factory = { ctx ->
@@ -156,7 +174,6 @@ fun CameraScreen(
                     }
                 },
                 update = { sv ->
-                    // Only resize the SurfaceHolder when resolution or orientation actually changes
                     val sizeKey = bufW * 100000 + bufH
                     if (sv.tag != sizeKey) {
                         sv.tag = sizeKey
@@ -170,7 +187,7 @@ fun CameraScreen(
             )
         }
 
-        // 2. Combined gesture plane: 1-finger tap -> AF-only focus lock, 2-finger pinch -> Hardware Zoom
+        // 2. Gesture plane: single-tap -> close open dial/drawer or AF-only lock; pinch -> hardware zoom
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -213,18 +230,18 @@ fun CameraScreen(
                 }
         )
 
-        // 3. Composition Guides Overlay (Off / 3x3 Grid / 65:24 XPan Bars — updates live on rotation!)
+        // 3. Composition Guides (XPan matte bars locked to physical long edges: vertical in Portrait!)
         key(state.settings.compositionGuide, isLandscape) {
             CompositionGuidesOverlay(guide = state.settings.compositionGuide)
         }
 
-        // 4. Focus-Only Optical Ring Overlay with quick unlock tap
+        // 4. Focus-Only Optical Reticle
         FocusRingOverlay(
             focusPoint = state.focusPoint,
             onUnlockTap = { viewModel.unlockFocus() }
         )
 
-        // 5. Top-Left Smiley (Live LUT Drawer) + Gear (Settings) + Live LUT Drawer
+        // 5. Top-Left Minimal Control Cluster + Live LUT Drawer
         Column(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -255,7 +272,72 @@ fun CameraScreen(
             )
         }
 
-        // 6. Responsive Portrait & Landscape Shutter Bar + Circular Manual Controls + Zoom Pill
+        // 6. Full-Width Interactive Hemisphere Dial (opens on single button tap, fades out on lift!)
+        val evSpan = (state.maxEvStops - state.minEvStops).coerceAtLeast(0.1f)
+        val evNorm = ((state.evStops - state.minEvStops) / evSpan).coerceIn(0f, 1f)
+        val wbNorm = wbToNormalized(state.wbPreset)
+        val lutNorm = state.lutIntensity.coerceIn(0f, 1f)
+
+        val dialAlign = if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter
+        val dialPositionMod = if (isLandscape) {
+            Modifier
+                .safeDrawingPadding()
+                .padding(end = 164.dp)
+        } else {
+            Modifier
+                .navigationBarsPadding()
+                .padding(bottom = if (state.isRecording) 162.dp else 224.dp)
+        }
+
+        Box(
+            modifier = Modifier
+                .align(dialAlign)
+                .then(dialPositionMod)
+                .zIndex(4f)
+        ) {
+            AnimatedVisibility(
+                visible = state.activeDial != null,
+                enter = fadeIn(animationSpec = tween(durationMillis = 140)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 220))
+            ) {
+                val dial = state.activeDial ?: lastDialType
+                val (norm, readout, title) = when (dial) {
+                    ManualDialType.EV -> Triple(
+                        evNorm,
+                        "${formatEvLabel(state.evStops)} EV",
+                        stringResource(R.string.dial_ev_label)
+                    )
+                    ManualDialType.WB -> Triple(
+                        wbNorm,
+                        state.wbPreset.shortLabel,
+                        stringResource(R.string.dial_wb_label)
+                    )
+                    ManualDialType.LUT -> Triple(
+                        lutNorm,
+                        "${(state.lutIntensity * 100f).roundToInt()}%",
+                        stringResource(R.string.dial_lut_label)
+                    )
+                }
+                HemisphereArcDial(
+                    dialType = dial,
+                    normalizedValue = norm,
+                    readoutText = readout,
+                    titleText = title,
+                    isLandscape = isLandscape,
+                    onDragStart = { viewModel.onDialDragStarted() },
+                    onNormalizedChange = { nextNorm ->
+                        when (dial) {
+                            ManualDialType.EV -> viewModel.setEvStops(state.minEvStops + nextNorm * evSpan)
+                            ManualDialType.WB -> viewModel.setWhiteBalance(normalizedToWb(nextNorm))
+                            ManualDialType.LUT -> viewModel.setLutIntensity(nextNorm)
+                        }
+                    },
+                    onDragEnd = { viewModel.onDialDragFinished() }
+                )
+            }
+        }
+
+        // 7. Responsive Portrait Bottom Deck / Landscape Right-Edge Deck
         if (isLandscape) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -277,15 +359,14 @@ fun CameraScreen(
                         onClick = { viewModel.cycleQuickZoom() },
                         modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
                     )
-                    ManualControlsCluster(
-                        state = state,
+                    ManualButtonsStrip(
+                        evStops = state.evStops,
+                        wbPreset = state.wbPreset,
+                        lutIntensity = state.lutIntensity,
+                        activeDial = state.activeDial,
                         isLandscape = true,
                         iconRotationDeg = state.sensorRotationDeg,
-                        onOpenDial = { viewModel.openDial(it) },
-                        onCloseDial = { viewModel.closeDial() },
-                        onEvChange = { viewModel.setEvStops(it) },
-                        onWbChange = { viewModel.setWhiteBalance(it) },
-                        onLutIntensityChange = { viewModel.setLutIntensity(it) }
+                        onToggleDial = { viewModel.toggleDial(it) }
                     )
                 }
 
@@ -321,12 +402,12 @@ fun CameraScreen(
         } else {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .padding(horizontal = 20.dp, vertical = 16.dp)
             ) {
                 ZoomCircleButton(
                     zoomRatio = state.zoomRatio,
@@ -336,15 +417,14 @@ fun CameraScreen(
                     modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
                 )
 
-                ManualControlsCluster(
-                    state = state,
+                ManualButtonsStrip(
+                    evStops = state.evStops,
+                    wbPreset = state.wbPreset,
+                    lutIntensity = state.lutIntensity,
+                    activeDial = state.activeDial,
                     isLandscape = false,
                     iconRotationDeg = state.sensorRotationDeg,
-                    onOpenDial = { viewModel.openDial(it) },
-                    onCloseDial = { viewModel.closeDial() },
-                    onEvChange = { viewModel.setEvStops(it) },
-                    onWbChange = { viewModel.setWhiteBalance(it) },
-                    onLutIntensityChange = { viewModel.setLutIntensity(it) }
+                    onToggleDial = { viewModel.toggleDial(it) }
                 )
 
                 if (!state.isRecording) {
@@ -392,7 +472,7 @@ fun CameraScreen(
             }
         }
 
-        // 6b. Subtle camera reconnect banner (only shown on persistent HAL error)
+        // 8. Subtle camera reconnect banner (only shown on persistent HAL error)
         val camError = state.cameraError
         if (camError != null && !state.isRecording) {
             Row(
@@ -415,7 +495,7 @@ fun CameraScreen(
             }
         }
 
-        // 7. Crisp 80ms black shutter blink flash overlay
+        // 9. Crisp 80ms black shutter blink flash overlay
         if (state.isShutterBlinkVisible) {
             Box(
                 modifier = Modifier
@@ -424,7 +504,7 @@ fun CameraScreen(
             )
         }
 
-        // 8. Minimal Settings Bottom Sheet
+        // 10. Minimal Settings Bottom Sheet
         SettingsBottomSheet(
             visible = state.isSettingsOpen,
             settings = state.settings,
@@ -440,7 +520,7 @@ fun CameraScreen(
             }
         )
 
-        // 9. Custom LUT deletion confirmation dialog
+        // 11. Custom LUT deletion confirmation dialog
         DeleteLutConfirmDialog(
             preset = state.pendingDeleteLut,
             onConfirm = { viewModel.confirmDeleteLut() },

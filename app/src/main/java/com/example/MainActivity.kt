@@ -36,9 +36,12 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: CameraViewModel by viewModels()
     private var orientationListener: OrientationEventListener? = null
+    private var displayManager: DisplayManager? = null
+    private var lastIconRot: Float = Float.NaN
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        displayManager = getSystemService(DisplayManager::class.java)
         enableEdgeToEdge()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -161,8 +164,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateDisplayRotation() {
-        val dm = getSystemService(DisplayManager::class.java)
-        val rot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+        val rot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
         val deg = when (rot) {
             Surface.ROTATION_90 -> 90
             Surface.ROTATION_180 -> 180
@@ -176,19 +178,18 @@ class MainActivity : ComponentActivity() {
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
-                // Subtle upright icon rotation only when device is physically tilted while locked
-                val dm = getSystemService(DisplayManager::class.java)
-                val dispRot = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+                val snapped = when (orientation) {
+                    in 65..115 -> 90
+                    in 155..205 -> 180
+                    in 245..295 -> 270
+                    in 335..359, in 0..25 -> 0
+                    else -> return // hysteresis deadzone prevents rapid jitter at 45° corners
+                }
+                val dispRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
                 val dispDeg = when (dispRot) {
                     Surface.ROTATION_90 -> 90
                     Surface.ROTATION_180 -> 180
                     Surface.ROTATION_270 -> 270
-                    else -> 0
-                }
-                val snapped = when (orientation) {
-                    in 60..120 -> 90
-                    in 150..210 -> 180
-                    in 240..300 -> 270
                     else -> 0
                 }
                 val relative = (dispDeg - snapped + 360) % 360
@@ -198,7 +199,10 @@ class MainActivity : ComponentActivity() {
                     180 -> 180f
                     else -> 0f
                 }
-                viewModel.onSensorRotationChanged(iconRot)
+                if (iconRot != lastIconRot) {
+                    lastIconRot = iconRot
+                    viewModel.onSensorRotationChanged(iconRot)
+                }
             }
         }
     }

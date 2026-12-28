@@ -47,26 +47,29 @@ fun CompositionGuidesOverlay(
             }
             CompositionGuide.XPAN_65_24 -> {
                 val xpanAspect = LutCameraRenderer.XPAN_ASPECT
-                val currentAspect = w / h
-                val rimColor = Color(0x66FFFFFF)
-                val rimPx = 1.dp.toPx()
+                val rimColor = Color(0x52FFFFFF)
+                val rimPx = 0.75.dp.toPx()
 
-                if (currentAspect < xpanAspect) {
-                    // Horizontal cinema matte bars top & bottom (used in Portrait AND 16:9/20:9 Landscape)
+                if (h > w) {
+                    // Portrait: VERTICAL matte bars on LEFT and RIGHT phone edges (locked to hardware)
+                    val frameW = (h / xpanAspect).coerceAtMost(w)
+                    val barW = ((w - frameW) / 2f).coerceAtLeast(0f)
+                    if (barW > 0f) {
+                        drawRect(PureBlack, Offset.Zero, Size(barW, h))
+                        drawRect(PureBlack, Offset(w - barW, 0f), Size(barW, h))
+                        drawLine(rimColor, Offset(barW, 0f), Offset(barW, h), strokeWidth = rimPx)
+                        drawLine(rimColor, Offset(w - barW, 0f), Offset(w - barW, h), strokeWidth = rimPx)
+                    }
+                } else {
+                    // Landscape: the EXACT same physical bars stay on the phone's long edges (TOP & BOTTOM)
                     val frameH = (w / xpanAspect).coerceAtMost(h)
                     val barH = ((h - frameH) / 2f).coerceAtLeast(0f)
-                    drawRect(PureBlack, Offset.Zero, Size(w, barH))
-                    drawRect(PureBlack, Offset(0f, h - barH), Size(w, barH))
-                    drawLine(rimColor, Offset(0f, barH), Offset(w, barH), strokeWidth = rimPx)
-                    drawLine(rimColor, Offset(0f, h - barH), Offset(w, h - barH), strokeWidth = rimPx)
-                } else {
-                    // Vertical pillarbox matte bars on ultra-wide displays
-                    val frameW = (h * xpanAspect).coerceAtMost(w)
-                    val barW = ((w - frameW) / 2f).coerceAtLeast(0f)
-                    drawRect(PureBlack, Offset.Zero, Size(barW, h))
-                    drawRect(PureBlack, Offset(w - barW, 0f), Size(barW, h))
-                    drawLine(rimColor, Offset(barW, 0f), Offset(barW, h), strokeWidth = rimPx)
-                    drawLine(rimColor, Offset(w - barW, 0f), Offset(w - barW, h), strokeWidth = rimPx)
+                    if (barH > 0f) {
+                        drawRect(PureBlack, Offset.Zero, Size(w, barH))
+                        drawRect(PureBlack, Offset(0f, h - barH), Size(w, barH))
+                        drawLine(rimColor, Offset(0f, barH), Offset(w, barH), strokeWidth = rimPx)
+                        drawLine(rimColor, Offset(0f, h - barH), Offset(w, h - barH), strokeWidth = rimPx)
+                    }
                 }
             }
         }

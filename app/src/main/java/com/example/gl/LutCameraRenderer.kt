@@ -315,15 +315,16 @@ class LutCameraRenderer(
         val st = cameraSurfaceTexture ?: return
 
         try {
-            core.makeCurrent(dummySurface)
+            // Make preview surface current once (eliminates redundant eglMakeCurrent switch per frame!)
+            val hasPreview = previewEglSurface != EGL14.EGL_NO_SURFACE
+            core.makeCurrent(if (hasPreview) previewEglSurface else dummySurface)
             st.updateTexImage()
             st.getTransformMatrix(texMatrix)
             hasFrame = true
             uploadPendingLutIfNeeded()
 
             // 1. Render to viewfinder preview surface (exact 1:1 square-pixel center crop)
-            if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
-                core.makeCurrent(previewEglSurface)
+            if (hasPreview) {
                 val (sw, sh) = core.querySurfaceSize(previewEglSurface)
                 if (sw > 0 && sh > 0) {
                     computeExactCenterCropMvp(mvpMatrix, sw, sh, flipY = false)
@@ -530,18 +531,24 @@ class LutCameraRenderer(
         private const val TAG = "LutCameraRenderer"
         const val XPAN_ASPECT = 65f / 24f // ~2.7083 classic Hasselblad XPan
 
-        /** Returns normalized [left, bottom, right, top] in 0..1 for the active 65:24 XPan window. */
+        /**
+         * Returns normalized [left, bottom, right, top] in 0..1 for the active XPan window.
+         * The matte bars are LOCKED to the physical long edges of the phone:
+         * - Portrait (h > w): vertical bars on LEFT and RIGHT edges (24:65 vertical strip).
+         * - Landscape (w >= h): the exact same physical bars on TOP and BOTTOM edges (65:24 strip).
+         */
         fun computeXpanNormalizedRect(viewportW: Int, viewportH: Int): FloatArray {
             if (viewportW <= 0 || viewportH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
-            val viewAspect = viewportW.toFloat() / viewportH.toFloat()
-            return if (viewAspect < XPAN_ASPECT) {
-                val activeFracH = (viewAspect / XPAN_ASPECT).coerceIn(0.1f, 1f)
-                val pad = (1f - activeFracH) * 0.5f
-                floatArrayOf(0f, pad, 1f, 1f - pad)
-            } else {
-                val activeFracW = (XPAN_ASPECT / viewAspect).coerceIn(0.1f, 1f)
+            return if (viewportH > viewportW) {
+                val activeW = (viewportH.toFloat() / XPAN_ASPECT).coerceAtMost(viewportW.toFloat())
+                val activeFracW = (activeW / viewportW.toFloat()).coerceIn(0.1f, 1f)
                 val pad = (1f - activeFracW) * 0.5f
                 floatArrayOf(pad, 0f, 1f - pad, 1f)
+            } else {
+                val activeH = (viewportW.toFloat() / XPAN_ASPECT).coerceAtMost(viewportH.toFloat())
+                val activeFracH = (activeH / viewportH.toFloat()).coerceIn(0.1f, 1f)
+                val pad = (1f - activeFracH) * 0.5f
+                floatArrayOf(0f, pad, 1f, 1f - pad)
             }
         }
     }
