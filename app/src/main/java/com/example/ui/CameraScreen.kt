@@ -221,28 +221,6 @@ fun CameraScreen(
             CompositionGuidesOverlay(guide = state.settings.compositionGuide)
         }
 
-        // 3b. Subtle static top & bottom edge scrims for effortless control legibility
-        val topScrim = remember {
-            Brush.verticalGradient(colors = listOf(Color(0x52000000), Color.Transparent))
-        }
-        val bottomScrim = remember {
-            Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0x6E000000)))
-        }
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(92.dp)
-                .background(topScrim)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(if (isLandscape) 80.dp else 210.dp)
-                .background(bottomScrim)
-        )
-
         // 4. Focus-Only Optical Reticle
         FocusRingOverlay(
             focusPoint = state.focusPoint,

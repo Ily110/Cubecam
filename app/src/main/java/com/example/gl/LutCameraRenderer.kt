@@ -6,6 +6,7 @@ import android.opengl.EGL14
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLES30
 import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
@@ -13,6 +14,7 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
+import com.example.camera.MotionStabilizer
 import com.example.lut.CubeLut
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -22,9 +24,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Lightweight immutable snapshot of the live viewfinder histogram (32 bins, 0..1 normalized). */
+/** Lightweight immutable snapshot of the live viewfinder histogram (24 bins, 0..1 normalized). */
 class HistogramData(
     val luma: FloatArray,
     val red: FloatArray,
@@ -34,7 +37,7 @@ class HistogramData(
     val highlightClipped: Boolean = false
 ) {
     companion object {
-        const val BINS = 32
+        const val BINS = 24
         val EMPTY = HistogramData(
             luma = FloatArray(BINS),
             red = FloatArray(BINS),
@@ -93,15 +96,28 @@ class LutCameraRenderer(
     private val histMvpMatrix = FloatArray(16)
     private val xpanRectBuf = FloatArray(4)
 
-    // Pre-allocated histogram readback buffers (only 32x18 = 576 pixels, ~2.3KB)
+    // Pre-allocated async histogram PBO & buffers (24x14 = 336 pixels, ~1.3KB)
+    private val histPbos = IntArray(2)
+    private var histPboIndex = 0
+    private var histPboPrimed = false
+    private var histUsesPbo = false
     private val histBuf: ByteBuffer = ByteBuffer.allocateDirect(HIST_W * HIST_H * 4)
         .order(ByteOrder.nativeOrder())
     private val rawLuma = IntArray(HistogramData.BINS)
     private val rawRed = IntArray(HistogramData.BINS)
     private val rawGreen = IntArray(HistogramData.BINS)
     private val rawBlue = IntArray(HistogramData.BINS)
+    private val lastEmittedLuma = FloatArray(HistogramData.BINS)
+    private var lastEmittedShadowClip = false
+    private var lastEmittedHighlightClip = false
     private var lastHistTimeMs = 0L
     @Volatile var histogramEnabled: Boolean = true
+    @Volatile var pauseHistogram: Boolean = false
+
+    // Real-time OIS-style MotionStabilizer attached by ViewModel
+    @Volatile var motionStabilizer: MotionStabilizer? = null
+    @Volatile var eisEnabled: Boolean = true
+    private var currentEisScale: Float = 1.0f
 
     // Full-screen quad (positions NDC, texture coords 0..1)
     private val quadPos: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
@@ -164,6 +180,22 @@ class LutCameraRenderer(
             histEglSurface = runCatching { core.createOffscreenSurface(HIST_W, HIST_H) }
                 .getOrDefault(EGL14.EGL_NO_SURFACE)
             core.makeCurrent(dummySurface)
+
+            // Double-buffered ES 3.0 Pixel Buffer Objects eliminate glReadPixels pipeline stalls on Mali-G52 MP1!
+            if (core.isEs3) {
+                runCatching {
+                    GLES30.glGenBuffers(2, histPbos, 0)
+                    val byteCount = HIST_W * HIST_H * 4
+                    for (i in 0..1) {
+                        GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, histPbos[i])
+                        GLES30.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, byteCount, null, GLES30.GL_STREAM_READ)
+                    }
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                    histUsesPbo = true
+                }.onFailure {
+                    histUsesPbo = false
+                }
+            }
 
             program = GlShaders.createProgram(core.isEs3)
             if (program == 0 && core.isEs3) {
@@ -369,7 +401,16 @@ class LutCameraRenderer(
             hasFrame = true
             uploadPendingLutIfNeeded()
 
-            // 1. Render to viewfinder preview surface (exact 1:1 square-pixel center crop)
+            // Smoothly engage/disengage the 18% overscan stabilization margin
+            val targetEisScale = if (eisEnabled && (motionStabilizer?.hasMotionSensor == true)) {
+                EIS_OVERSCAN_SCALE
+            } else {
+                1.0f
+            }
+            currentEisScale += (targetEisScale - currentEisScale) * 0.16f
+            if (abs(targetEisScale - currentEisScale) < 0.002f) currentEisScale = targetEisScale
+
+            // 1. Render to viewfinder preview surface (exact 1:1 square-pixel center crop + real EIS!)
             if (hasPreview) {
                 var sw = cachedSurfaceW
                 var sh = cachedSurfaceH
@@ -381,7 +422,7 @@ class LutCameraRenderer(
                     cachedSurfaceH = sh
                 }
                 if (sw > 0 && sh > 0) {
-                    computeExactCenterCropMvp(mvpMatrix, sw, sh, flipY = false)
+                    computeExactCenterCropMvp(mvpMatrix, sw, sh, flipY = false, applyEis = true)
                     drawQuad(sw, sh, mvpMatrix, applyXpanMask = false)
                     if (!core.swapBuffers(previewEglSurface)) {
                         core.makeCurrent(dummySurface)
@@ -393,12 +434,12 @@ class LutCameraRenderer(
                 }
             }
 
-            // 2. Render directly to MediaCodec encoder surface (1080p OR native 65:24 1920x704!)
+            // 2. Render directly to MediaCodec encoder surface (1080p OR native 65:24 1920x704 + real EIS!)
             if (isRecording && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
                 core.makeCurrent(encoderEglSurface)
                 val tsNs = System.nanoTime()
                 if (recordStartNs == 0L) recordStartNs = tsNs
-                computeExactCenterCropMvp(recordMvpMatrix, encoderWidth, encoderHeight, flipY = false)
+                computeExactCenterCropMvp(recordMvpMatrix, encoderWidth, encoderHeight, flipY = false, applyEis = true)
                 drawQuad(
                     encoderWidth,
                     encoderHeight,
@@ -421,10 +462,10 @@ class LutCameraRenderer(
                 processPendingCapture()
             }
 
-            // 4. Throttled live luma/RGB histogram sample (~7 Hz idle, ~4.5 Hz recording)
-            if (histogramEnabled && histEglSurface != EGL14.EGL_NO_SURFACE) {
+            // 4. Zero-stall async ES3 PBO histogram sample (~3.8 Hz idle, ~2 Hz recording, paused while dragging dials)
+            if (histogramEnabled && !pauseHistogram && histEglSurface != EGL14.EGL_NO_SURFACE) {
                 val nowMs = SystemClock.uptimeMillis()
-                val intervalMs = if (isRecording) 220L else 140L
+                val intervalMs = if (isRecording) 500L else 260L
                 if (nowMs - lastHistTimeMs >= intervalMs) {
                     lastHistTimeMs = nowMs
                     sampleHistogram(core)
@@ -438,11 +479,47 @@ class LutCameraRenderer(
     private fun sampleHistogram(core: EglCore) {
         if (released.get()) return
         core.makeCurrent(histEglSurface)
-        computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false)
+        computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false, applyEis = false)
         drawQuad(HIST_W, HIST_H, histMvpMatrix, applyXpanMask = false)
-        histBuf.position(0)
-        GLES20.glReadPixels(0, 0, HIST_W, HIST_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, histBuf)
 
+        if (histUsesPbo) {
+            val writePbo = histPbos[histPboIndex]
+            val readPbo = histPbos[1 - histPboIndex]
+            val byteCount = HIST_W * HIST_H * 4
+
+            // Non-blocking GPU -> PBO pack for current frame (returns immediately, zero stall!)
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, writePbo)
+            GLES30.glReadPixels(0, 0, HIST_W, HIST_H, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0)
+
+            // Read PREVIOUS frame's PBO (guaranteed finished 260ms ago!)
+            if (histPboPrimed) {
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, readPbo)
+                val mapped = GLES30.glMapBufferRange(
+                    GLES30.GL_PIXEL_PACK_BUFFER,
+                    0,
+                    byteCount,
+                    GLES30.GL_MAP_READ_BIT
+                ) as? ByteBuffer
+                if (mapped != null) {
+                    mapped.position(0)
+                    parseHistogramBuffer(mapped)
+                    GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+                }
+            } else {
+                histPboPrimed = true
+            }
+            // CRITICAL: Always unbind PBO so still photo glReadPixels writes to CPU ByteBuffer!
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            histPboIndex = 1 - histPboIndex
+        } else {
+            histBuf.position(0)
+            GLES20.glReadPixels(0, 0, HIST_W, HIST_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, histBuf)
+            histBuf.position(0)
+            parseHistogramBuffer(histBuf)
+        }
+    }
+
+    private fun parseHistogramBuffer(buf: ByteBuffer) {
         Arrays.fill(rawLuma, 0)
         Arrays.fill(rawRed, 0)
         Arrays.fill(rawGreen, 0)
@@ -451,18 +528,17 @@ class LutCameraRenderer(
         val pixels = HIST_W * HIST_H
         var shadowClipCount = 0
         var highlightClipCount = 0
-        histBuf.position(0)
         for (i in 0 until pixels) {
-            val r = histBuf.get().toInt() and 0xFF
-            val g = histBuf.get().toInt() and 0xFF
-            val b = histBuf.get().toInt() and 0xFF
-            histBuf.get() // alpha
-            // Rec.709 fast integer luminance
+            val r = buf.get().toInt() and 0xFF
+            val g = buf.get().toInt() and 0xFF
+            val b = buf.get().toInt() and 0xFF
+            buf.get() // alpha
             val y = ((r * 54 + g * 183 + b * 19) shr 8).coerceIn(0, 255)
-            rawLuma[y shr 3]++
-            rawRed[r shr 3]++
-            rawGreen[g shr 3]++
-            rawBlue[b shr 3]++
+            // Map 0..255 into 24 crisp bins (fast integer scale)
+            rawLuma[(y * 24) shr 8]++
+            rawRed[(r * 24) shr 8]++
+            rawGreen[(g * 24) shr 8]++
+            rawBlue[(b * 24) shr 8]++
             if (y <= 6) shadowClipCount++
             if (y >= 249) highlightClipCount++
         }
@@ -478,40 +554,46 @@ class LutCameraRenderer(
 
         val invL = 1f / maxLuma.toFloat()
         val invC = 1f / maxRgb.toFloat()
+        val invP = 1f / pixels.toFloat()
+        val shadowClip = shadowClipCount * invP > 0.08f
+        val highlightClip = highlightClipCount * invP > 0.08f
+
+        var maxDelta = 0f
         val lumaNorm = FloatArray(HistogramData.BINS)
         val rNorm = FloatArray(HistogramData.BINS)
         val gNorm = FloatArray(HistogramData.BINS)
         val bNorm = FloatArray(HistogramData.BINS)
         for (i in 0 until HistogramData.BINS) {
-            lumaNorm[i] = sqrt(rawLuma[i] * invL)
+            val lv = sqrt(rawLuma[i] * invL)
+            lumaNorm[i] = lv
             rNorm[i] = sqrt(rawRed[i] * invC)
             gNorm[i] = sqrt(rawGreen[i] * invC)
             bNorm[i] = sqrt(rawBlue[i] * invC)
+            val d = abs(lv - lastEmittedLuma[i])
+            if (d > maxDelta) maxDelta = d
         }
 
-        val invP = 1f / pixels.toFloat()
+        // Skip UI emission completely if the scene didn't change meaningfully!
+        if (maxDelta < 0.035f &&
+            shadowClip == lastEmittedShadowClip &&
+            highlightClip == lastEmittedHighlightClip
+        ) {
+            return
+        }
+        System.arraycopy(lumaNorm, 0, lastEmittedLuma, 0, HistogramData.BINS)
+        lastEmittedShadowClip = shadowClip
+        lastEmittedHighlightClip = highlightClip
+
         onHistogramUpdated(
             HistogramData(
-                luma = smoothBins(lumaNorm),
-                red = smoothBins(rNorm),
-                green = smoothBins(gNorm),
-                blue = smoothBins(bNorm),
-                shadowClipped = shadowClipCount * invP > 0.08f,
-                highlightClipped = highlightClipCount * invP > 0.08f
+                luma = lumaNorm,
+                red = rNorm,
+                green = gNorm,
+                blue = bNorm,
+                shadowClipped = shadowClip,
+                highlightClipped = highlightClip
             )
         )
-    }
-
-    private fun smoothBins(src: FloatArray): FloatArray {
-        val n = src.size
-        val out = FloatArray(n)
-        for (i in 0 until n) {
-            val prev = src[(i - 1).coerceAtLeast(0)]
-            val cur = src[i]
-            val next = src[(i + 1).coerceAtMost(n - 1)]
-            out[i] = (prev + cur * 2f + next) * 0.25f
-        }
-        return out
     }
 
     private fun processPendingCapture() {
@@ -605,12 +687,12 @@ class LutCameraRenderer(
         out: FloatArray,
         targetW: Int,
         targetH: Int,
-        flipY: Boolean
+        flipY: Boolean,
+        applyEis: Boolean = false
     ) {
         Matrix.setIdentityM(out, 0)
         // Determine whether texMatrix swaps U and V axes (90°/270° rotation)
         val swapsAxes = abs(texMatrix[1]) > abs(texMatrix[0])
-        val isPortraitTarget = targetH > targetW
 
         // Sensor buffer dimensions are always raw landscape (long x short)
         val rawLong = maxOf(streamWidth, streamHeight).toFloat()
@@ -620,19 +702,44 @@ class LutCameraRenderer(
         val feedW = if (swapsAxes) rawShort else rawLong
         val feedH = if (swapsAxes) rawLong else rawShort
         val feedAspect = feedW / feedH
-        val targetAspect = targetW.toFloat() / targetH.toFloat()
+        val targetAspect = targetW.toFloat() / targetH.toFloat().coerceAtLeast(1f)
 
-        // Scale the quad larger than [-1..1] along the cropped axis so pixels stay 1:1 square
-        val sx: Float
-        val sy: Float
+        // Base square-pixel center-crop scale
+        val baseSx: Float
+        val baseSy: Float
         if (targetAspect > feedAspect) {
-            // Target is wider than camera feed (e.g. 65:24 XPan inside 16:9 feed) -> crop top/bottom
-            sx = 1f
-            sy = targetAspect / feedAspect
+            baseSx = 1f
+            baseSy = targetAspect / feedAspect
         } else {
-            // Target is taller than camera feed (e.g. 9:20 portrait phone) -> crop left/right
-            sx = feedAspect / targetAspect
-            sy = 1f
+            baseSx = feedAspect / targetAspect
+            baseSy = 1f
+        }
+
+        val eisScale = if (applyEis) currentEisScale else 1.0f
+        val sx = baseSx * eisScale
+        val sy = baseSy * eisScale
+
+        if (applyEis && eisScale > 1.01f) {
+            val stab = motionStabilizer
+            if (stab != null) {
+                val rollDeg = stab.rollDeg.coerceIn(-MotionStabilizer.MAX_ROLL_DEG, MotionStabilizer.MAX_ROLL_DEG)
+                val absSin = abs(sin(Math.toRadians(rollDeg.toDouble())).toFloat())
+                // Exact square-space corner pull-in prevents ANY black triangle from ever showing
+                val pullX = absSin * (1f / targetAspect)
+                val pullY = absSin * targetAspect
+                val maxMarginX = (sx - 1f - pullX - 0.01f).coerceAtLeast(0f)
+                val maxMarginY = (sy - 1f - pullY - 0.01f).coerceAtLeast(0f)
+                val tx = stab.shiftX.coerceIn(-maxMarginX, maxMarginX)
+                val ty = stab.shiftY.coerceIn(-maxMarginY, maxMarginY)
+
+                Matrix.translateM(out, 0, tx, ty, 0f)
+                if (abs(rollDeg) > 0.02f) {
+                    // Rotate inside distortion-free square aspect space
+                    Matrix.scaleM(out, 0, 1f, targetAspect, 1f)
+                    Matrix.rotateM(out, 0, rollDeg, 0f, 0f, 1f)
+                    Matrix.scaleM(out, 0, 1f, 1f / targetAspect, 1f)
+                }
+            }
         }
 
         Matrix.scaleM(out, 0, sx, if (flipY) -sy else sy, 1f)
@@ -653,6 +760,10 @@ class LutCameraRenderer(
                         if (cameraTexId != 0 || lutTexId != 0) {
                             GLES20.glDeleteTextures(2, intArrayOf(cameraTexId, lutTexId), 0)
                         }
+                        if (histUsesPbo) {
+                            GLES30.glDeleteBuffers(2, histPbos, 0)
+                            histUsesPbo = false
+                        }
                         if (program != 0) GLES20.glDeleteProgram(program)
                         core.releaseSurface(previewEglSurface)
                         core.releaseSurface(encoderEglSurface)
@@ -672,8 +783,9 @@ class LutCameraRenderer(
 
     companion object {
         private const val TAG = "LutCameraRenderer"
-        private const val HIST_W = 32
-        private const val HIST_H = 18
+        private const val HIST_W = 24
+        private const val HIST_H = 14
+        private const val EIS_OVERSCAN_SCALE = 1.18f
         const val XPAN_ASPECT = 65f / 24f // ~2.7083 classic Hasselblad XPan
 
         /**

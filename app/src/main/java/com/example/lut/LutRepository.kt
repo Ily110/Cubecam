@@ -23,13 +23,15 @@ class LutRepository(private val context: Context) {
     private val lutCache = HashMap<String, CubeLut>()
 
     suspend fun loadPresets(): List<LutPreset> = withContext(Dispatchers.IO) {
-        val existing = readIndex()
-        if (existing.isEmpty() && !indexFile.exists()) {
-            val seeded = seedBuiltIns()
-            writeIndex(seeded)
-            return@withContext seeded
+        val existing = readIndex().filter { File(lutsDir, it.fileName).exists() }.toMutableList()
+        val existingIds = existing.map { it.id }.toHashSet()
+        val missingSpecs = BuiltInLuts.specs.filter { it.id !in existingIds }
+        if (missingSpecs.isNotEmpty()) {
+            val newlySeeded = seedSpecs(missingSpecs)
+            existing.addAll(newlySeeded)
+            writeIndex(existing)
         }
-        existing.filter { File(lutsDir, it.fileName).exists() }
+        existing
     }
 
     suspend fun loadCubeLut(preset: LutPreset): CubeLut? = withContext(Dispatchers.IO) {
@@ -109,9 +111,9 @@ class LutRepository(private val context: Context) {
         current
     }
 
-    private fun seedBuiltIns(): List<LutPreset> {
+    private fun seedSpecs(specs: List<BuiltInLuts.Spec>): List<LutPreset> {
         val seeded = mutableListOf<LutPreset>()
-        for (spec in BuiltInLuts.specs) {
+        for (spec in specs) {
             val content = BuiltInLuts.generateCubeFileText(spec)
             val file = File(lutsDir, spec.fileName)
             file.writeText(content, Charsets.UTF_8)

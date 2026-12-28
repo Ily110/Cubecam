@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.camera.Camera2Controller
 import com.example.camera.MediaStoreSaver
+import com.example.camera.MotionStabilizer
 import com.example.camera.VideoRecorder
 import com.example.data.CameraSettings
 import com.example.data.CompositionGuide
@@ -88,6 +89,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val lutRepo = LutRepository(application)
     private val videoRecorder = VideoRecorder(application)
     private val soundPlayer = ShutterSoundPlayer(application)
+    private val motionStabilizer = MotionStabilizer(application)
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -168,6 +170,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     init {
+        glRenderer.motionStabilizer = motionStabilizer
         glRenderer.start()
         cameraController.start()
 
@@ -191,6 +194,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 glRenderer.lutIntensity = saved.lutIntensity
                 glRenderer.xpanEnabled = (saved.compositionGuide == CompositionGuide.XPAN_65_24)
+                glRenderer.eisEnabled = saved.eisEnabled
+                if (isResumed && saved.eisEnabled) motionStabilizer.start() else motionStabilizer.stop()
                 cameraController.setEisEnabled(saved.eisEnabled)
 
                 val presets = _uiState.value.lutPresets
@@ -241,6 +246,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onAppResumed() {
         isResumed = true
+        if (_uiState.value.settings.eisEnabled) {
+            motionStabilizer.start()
+        }
         if (hasCameraPermission && cameraSurfaceTexture != null) {
             openCameraInternal()
         }
@@ -248,6 +256,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onAppPaused() {
         isResumed = false
+        motionStabilizer.stop()
         if (_uiState.value.isRecording) {
             stopVideoRecording()
         }
@@ -387,6 +396,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun closeDial() {
         val closing = _uiState.value.activeDial
         if (closing == null) return
+        glRenderer.pauseHistogram = false
         cameraController.setEvAdjusting(false)
         _uiState.update { it.copy(activeDial = null) }
         if (closing == ManualDialType.LUT) {
@@ -397,12 +407,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onDialDragStarted() {
+        glRenderer.pauseHistogram = true
         if (_uiState.value.activeDial == ManualDialType.EV) {
             cameraController.setEvAdjusting(true)
         }
     }
 
     fun onDialDragFinished() {
+        glRenderer.pauseHistogram = false
         closeDial()
     }
 
@@ -853,6 +865,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleEis() {
         val next = !_uiState.value.settings.eisEnabled
+        glRenderer.eisEnabled = next
+        if (next && isResumed) {
+            motionStabilizer.start()
+            _toasts.tryEmit("${motionStabilizer.modeLabel} ON")
+        } else {
+            motionStabilizer.stop()
+            _toasts.tryEmit("EIS OFF")
+        }
+        soundPlayer.playToggleClick()
         cameraController.setEisEnabled(next)
         viewModelScope.launch { settingsRepo.setEisEnabled(next) }
     }
@@ -861,6 +882,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         recordingTimerJob?.cancel()
         selfTimerJob?.cancel()
+        motionStabilizer.stop()
         if (_uiState.value.isRecording) {
             videoRecorder.stop()
         }
