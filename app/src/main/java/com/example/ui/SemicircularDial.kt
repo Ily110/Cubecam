@@ -72,7 +72,8 @@ fun HemisphereArcDial(
     onDragStart: () -> Unit,
     onNormalizedChange: (Float) -> Unit,
     onDragEnd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stepCountOverride: Int = 0
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -90,8 +91,12 @@ fun HemisphereArcDial(
     val onEndRef by rememberUpdatedState(onDragEnd)
     val landscapeRef by rememberUpdatedState(isLandscape)
 
-    val detentSteps = when (dialType) {
+    val detentSteps = if (stepCountOverride > 0) {
+        stepCountOverride
+    } else when (dialType) {
         ManualDialType.EV -> 40
+        ManualDialType.ISO -> 12
+        ManualDialType.SS -> 14
         ManualDialType.WB -> 4
         ManualDialType.LUT -> 25
     }
@@ -134,10 +139,10 @@ fun HemisphereArcDial(
                         val dx = change.position.x - startPos.x
                         val dy = change.position.y - startPos.y
 
-                        // Consistent direction across all dials:
-                        // Portrait: LEFT decreases (-), RIGHT increases (+)
-                        // Landscape: DOWN decreases (-), UP increases (+)
-                        val axisDelta = if (landscapeRef) -dy else dx
+                        // True 1:1 physical wheel feel: ticks track your fingertip!
+                        // Portrait: drag RIGHT -> ticks roll RIGHT -> value DECREASES (-), drag LEFT -> INCREASES (+)
+                        // Landscape: drag DOWN -> ticks roll DOWN, drag UP -> ticks roll UP
+                        val axisDelta = if (landscapeRef) dy else -dx
 
                         val nextNorm = (startNorm + axisDelta / travelPx).coerceIn(0f, 1f)
                         dragNorm = nextNorm
@@ -201,11 +206,15 @@ fun HemisphereArcDial(
 
             val tickCount = when (dialType) {
                 ManualDialType.EV -> 40
+                ManualDialType.ISO -> 24
+                ManualDialType.SS -> 28
                 ManualDialType.WB -> 4
                 ManualDialType.LUT -> 20
             }
             val majorEvery = when (dialType) {
                 ManualDialType.EV -> 5
+                ManualDialType.ISO -> 4
+                ManualDialType.SS -> 4
                 ManualDialType.WB -> 1
                 ManualDialType.LUT -> 5
             }
@@ -347,7 +356,7 @@ fun CircularManualButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(54.dp)
+            .size(48.dp)
             .pressBounce(interactionSource, scaleDown = 0.88f)
             .graphicsLayer {
                 alpha = dimAlpha
@@ -390,6 +399,43 @@ fun CircularManualButton(
 fun formatEvLabel(ev: Float): String {
     return if (abs(ev) < 0.05f) "0.0"
     else String.format(Locale.US, "%+.1f", ev)
+}
+
+fun formatIsoLabel(iso: Int?): String = iso?.toString() ?: "AUTO"
+
+fun formatShutterLabel(exposureNs: Long?): String {
+    if (exposureNs == null || exposureNs <= 0L) return "AUTO"
+    val sec = exposureNs / 1_000_000_000.0
+    return if (sec >= 0.4) {
+        String.format(Locale.US, "%.1f\"", sec)
+    } else {
+        val denom = (1.0 / sec).roundToInt().coerceAtLeast(1)
+        "1/$denom"
+    }
+}
+
+fun isoToNormalized(iso: Int?, steps: List<Int>): Float {
+    if (iso == null || steps.isEmpty()) return 0f
+    val idx = steps.indexOfFirst { it >= iso }.takeIf { it >= 0 } ?: steps.lastIndex
+    return (idx + 1).toFloat() / steps.size.toFloat()
+}
+
+fun normalizedToIso(norm: Float, steps: List<Int>): Int? {
+    if (steps.isEmpty()) return null
+    val idx = (norm.coerceIn(0f, 1f) * steps.size).roundToInt()
+    return if (idx <= 0) null else steps[(idx - 1).coerceIn(0, steps.lastIndex)]
+}
+
+fun shutterToNormalized(exposureNs: Long?, stepsNs: List<Long>): Float {
+    if (exposureNs == null || stepsNs.isEmpty()) return 0f
+    val idx = stepsNs.indexOfFirst { it >= exposureNs }.takeIf { it >= 0 } ?: stepsNs.lastIndex
+    return (idx + 1).toFloat() / stepsNs.size.toFloat()
+}
+
+fun normalizedToShutter(norm: Float, stepsNs: List<Long>): Long? {
+    if (stepsNs.isEmpty()) return null
+    val idx = (norm.coerceIn(0f, 1f) * stepsNs.size).roundToInt()
+    return if (idx <= 0) null else stepsNs[(idx - 1).coerceIn(0, stepsNs.lastIndex)]
 }
 
 fun wbToNormalized(preset: WhiteBalancePreset): Float {

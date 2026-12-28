@@ -327,12 +327,14 @@ fun ZoomCircleButton(
 }
 
 /**
- * Clean circular manual parameter buttons (EV, WB, LUT).
+ * Clean circular manual parameter buttons (EV, ISO, SS, WB, LUT).
  * Tap once to open the full-screen-width HemisphereArcDial above (Portrait) or left (Landscape).
  */
 @Composable
 fun ManualButtonsStrip(
     evStops: Float,
+    isoValue: Int?,
+    shutterSpeedNs: Long?,
     wbPreset: WhiteBalancePreset,
     lutIntensity: Float,
     activeDial: ManualDialType?,
@@ -344,6 +346,8 @@ fun ManualButtonsStrip(
     val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
 
     val evLabel = formatEvLabel(evStops)
+    val isoLabel = if (isoValue == null) "AUTO" else isoValue.toString()
+    val ssLabel = if (shutterSpeedNs == null) "AUTO" else formatShutterLabel(shutterSpeedNs)
     val wbLabel = when (wbPreset) {
         WhiteBalancePreset.AUTO -> "AUTO"
         else -> "${wbPreset.kelvin / 100}K"
@@ -355,6 +359,8 @@ fun ManualButtonsStrip(
     val lutLabel = "${(lutIntensity * 100f).roundToInt()}%"
 
     val evDesc = stringResource(R.string.cd_manual_ev)
+    val isoDesc = stringResource(R.string.cd_manual_iso)
+    val ssDesc = stringResource(R.string.cd_manual_ss)
     val wbDesc = stringResource(R.string.cd_manual_wb)
     val lutDesc = stringResource(R.string.cd_manual_lut)
 
@@ -368,6 +374,26 @@ fun ManualButtonsStrip(
             iconRotationDeg = animatedRot,
             contentDesc = evDesc,
             onClick = { onToggleDial(ManualDialType.EV) }
+        )
+        CircularManualButton(
+            dialType = ManualDialType.ISO,
+            valueLabel = isoLabel,
+            shortTitle = "ISO",
+            isActive = activeDial == ManualDialType.ISO,
+            isDimmed = activeDial != null && activeDial != ManualDialType.ISO,
+            iconRotationDeg = animatedRot,
+            contentDesc = isoDesc,
+            onClick = { onToggleDial(ManualDialType.ISO) }
+        )
+        CircularManualButton(
+            dialType = ManualDialType.SS,
+            valueLabel = ssLabel,
+            shortTitle = "SS",
+            isActive = activeDial == ManualDialType.SS,
+            isDimmed = activeDial != null && activeDial != ManualDialType.SS,
+            iconRotationDeg = animatedRot,
+            contentDesc = ssDesc,
+            onClick = { onToggleDial(ManualDialType.SS) }
         )
         CircularManualButton(
             dialType = ManualDialType.WB,
@@ -394,7 +420,7 @@ fun ManualButtonsStrip(
     if (isLandscape) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = modifier
         ) {
             content()
@@ -402,7 +428,7 @@ fun ManualButtonsStrip(
     } else {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = modifier
         ) {
             content()

@@ -284,21 +284,16 @@ fun CameraScreen(
             )
         }
 
-        // 6. Full-Width Interactive Hemisphere Dial with silky GPU slide + scale + fade!
-        val evSpan = (state.maxEvStops - state.minEvStops).coerceAtLeast(0.1f)
-        val evNorm = ((state.evStops - state.minEvStops) / evSpan).coerceIn(0f, 1f)
-        val wbNorm = wbToNormalized(state.wbPreset)
-        val lutNorm = state.lutIntensity.coerceIn(0f, 1f)
-
+        // 6. Full-Width Interactive Hemisphere Dial with isolated StateFlow reads (zero screen lag!)
         val dialAlign = if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter
         val dialPositionMod = if (isLandscape) {
             Modifier
                 .safeDrawingPadding()
-                .padding(end = 164.dp)
+                .padding(end = 160.dp)
         } else {
             Modifier
                 .navigationBarsPadding()
-                .padding(bottom = if (state.isRecording) 162.dp else 224.dp)
+                .padding(bottom = if (state.isRecording) 156.dp else 218.dp)
         }
 
         Box(
@@ -308,22 +303,22 @@ fun CameraScreen(
                 .zIndex(4f)
         ) {
             val enterAnim = if (isLandscape) {
-                fadeIn(tween(160)) +
-                    slideInHorizontally(spring(dampingRatio = 0.78f, stiffness = 480f)) { it / 4 } +
-                    scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(1f, 0.5f), animationSpec = tween(170))
+                fadeIn(tween(150)) +
+                    slideInHorizontally(spring(dampingRatio = 0.8f, stiffness = 500f)) { it / 4 } +
+                    scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(1f, 0.5f), animationSpec = tween(160))
             } else {
-                fadeIn(tween(160)) +
-                    slideInVertically(spring(dampingRatio = 0.78f, stiffness = 480f)) { it / 3 } +
-                    scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 1f), animationSpec = tween(170))
+                fadeIn(tween(150)) +
+                    slideInVertically(spring(dampingRatio = 0.8f, stiffness = 500f)) { it / 3 } +
+                    scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 1f), animationSpec = tween(160))
             }
             val exitAnim = if (isLandscape) {
-                fadeOut(tween(170)) +
-                    slideOutHorizontally(tween(170)) { it / 5 } +
-                    scaleOut(targetScale = 0.95f, transformOrigin = TransformOrigin(1f, 0.5f), animationSpec = tween(170))
+                fadeOut(tween(160)) +
+                    slideOutHorizontally(tween(160)) { it / 5 } +
+                    scaleOut(targetScale = 0.95f, transformOrigin = TransformOrigin(1f, 0.5f), animationSpec = tween(160))
             } else {
-                fadeOut(tween(170)) +
-                    slideOutVertically(tween(170)) { it / 4 } +
-                    scaleOut(targetScale = 0.95f, transformOrigin = TransformOrigin(0.5f, 1f), animationSpec = tween(170))
+                fadeOut(tween(160)) +
+                    slideOutVertically(tween(160)) { it / 4 } +
+                    scaleOut(targetScale = 0.95f, transformOrigin = TransformOrigin(0.5f, 1f), animationSpec = tween(160))
             }
 
             AnimatedVisibility(
@@ -332,37 +327,24 @@ fun CameraScreen(
                 exit = exitAnim
             ) {
                 val dial = state.activeDial ?: lastDialType
-                val (norm, readout, title) = when (dial) {
-                    ManualDialType.EV -> Triple(
-                        evNorm,
-                        "${formatEvLabel(state.evStops)} EV",
-                        stringResource(R.string.dial_ev_label)
-                    )
-                    ManualDialType.WB -> Triple(
-                        wbNorm,
-                        state.wbPreset.shortLabel,
-                        stringResource(R.string.dial_wb_label)
-                    )
-                    ManualDialType.LUT -> Triple(
-                        lutNorm,
-                        "${(state.lutIntensity * 100f).roundToInt()}%",
-                        stringResource(R.string.dial_lut_label)
-                    )
-                }
-                HemisphereArcDial(
+                HemisphereArcDialIsolated(
                     dialType = dial,
-                    normalizedValue = norm,
-                    readoutText = readout,
-                    titleText = title,
+                    minEvStops = state.minEvStops,
+                    maxEvStops = state.maxEvStops,
+                    isoSteps = state.isoSteps,
+                    shutterStepsNs = state.shutterStepsNs,
+                    evFlow = viewModel.evStops,
+                    isoFlow = viewModel.isoValue,
+                    shutterFlow = viewModel.shutterSpeedNs,
+                    wbFlow = viewModel.wbPreset,
+                    lutFlow = viewModel.lutIntensity,
                     isLandscape = isLandscape,
                     onDragStart = viewModel::onDialDragStarted,
-                    onNormalizedChange = { nextNorm ->
-                        when (dial) {
-                            ManualDialType.EV -> viewModel.setEvStops(state.minEvStops + nextNorm * evSpan)
-                            ManualDialType.WB -> viewModel.setWhiteBalance(normalizedToWb(nextNorm))
-                            ManualDialType.LUT -> viewModel.setLutIntensity(nextNorm)
-                        }
-                    },
+                    onEvChange = viewModel::setEvStops,
+                    onIsoChange = viewModel::setIso,
+                    onShutterChange = viewModel::setShutterSpeedNs,
+                    onWbChange = viewModel::setWhiteBalance,
+                    onLutChange = viewModel::setLutIntensity,
                     onDragEnd = viewModel::onDialDragFinished
                 )
             }
@@ -396,9 +378,11 @@ fun CameraScreen(
                         modifier = auxLayerMod
                     )
                     ManualButtonsStripIsolated(
-                        evStops = state.evStops,
-                        wbPreset = state.wbPreset,
-                        lutIntensity = state.lutIntensity,
+                        evFlow = viewModel.evStops,
+                        isoFlow = viewModel.isoValue,
+                        shutterFlow = viewModel.shutterSpeedNs,
+                        wbFlow = viewModel.wbPreset,
+                        lutFlow = viewModel.lutIntensity,
                         activeDial = state.activeDial,
                         isLandscape = true,
                         sensorRotationFlow = viewModel.sensorRotationDeg,
@@ -454,9 +438,11 @@ fun CameraScreen(
                 )
 
                 ManualButtonsStripIsolated(
-                    evStops = state.evStops,
-                    wbPreset = state.wbPreset,
-                    lutIntensity = state.lutIntensity,
+                    evFlow = viewModel.evStops,
+                    isoFlow = viewModel.isoValue,
+                    shutterFlow = viewModel.shutterSpeedNs,
+                    wbFlow = viewModel.wbPreset,
+                    lutFlow = viewModel.lutIntensity,
                     activeDial = state.activeDial,
                     isLandscape = false,
                     sensorRotationFlow = viewModel.sensorRotationDeg,
@@ -605,18 +591,23 @@ fun CameraScreen(
 @Composable
 private fun ShutterBlinkOverlay(visible: Boolean) {
     val alpha = remember { Animatable(0f) }
+    var keepComposed by remember { mutableStateOf(false) }
     LaunchedEffect(visible) {
         if (visible) {
+            keepComposed = true
             alpha.snapTo(0.92f)
-            alpha.animateTo(0f, animationSpec = tween(durationMillis = 140))
+            alpha.animateTo(0f, animationSpec = tween(durationMillis = 135))
+            keepComposed = false
         }
     }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { this.alpha = alpha.value }
-            .background(PureBlack)
-    )
+    if (keepComposed || visible) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { this.alpha = alpha.value }
+                .background(PureBlack)
+        )
+    }
 }
 
 @Composable
@@ -717,20 +708,115 @@ private fun ZoomCircleButtonIsolated(
 }
 
 @Composable
+private fun HemisphereArcDialIsolated(
+    dialType: ManualDialType,
+    minEvStops: Float,
+    maxEvStops: Float,
+    isoSteps: List<Int>,
+    shutterStepsNs: List<Long>,
+    evFlow: StateFlow<Float>,
+    isoFlow: StateFlow<Int?>,
+    shutterFlow: StateFlow<Long?>,
+    wbFlow: StateFlow<WhiteBalancePreset>,
+    lutFlow: StateFlow<Float>,
+    isLandscape: Boolean,
+    onDragStart: () -> Unit,
+    onEvChange: (Float) -> Unit,
+    onIsoChange: (Int?) -> Unit,
+    onShutterChange: (Long?) -> Unit,
+    onWbChange: (WhiteBalancePreset) -> Unit,
+    onLutChange: (Float) -> Unit,
+    onDragEnd: () -> Unit
+) {
+    val evSpan = (maxEvStops - minEvStops).coerceAtLeast(0.1f)
+    val norm: Float
+    val readout: String
+    val title: String
+    val stepOverride: Int
+
+    when (dialType) {
+        ManualDialType.EV -> {
+            val ev by evFlow.collectAsStateWithLifecycle()
+            norm = ((ev - minEvStops) / evSpan).coerceIn(0f, 1f)
+            readout = "${formatEvLabel(ev)} EV"
+            title = stringResource(R.string.dial_ev_label)
+            stepOverride = 0
+        }
+        ManualDialType.ISO -> {
+            val iso by isoFlow.collectAsStateWithLifecycle()
+            norm = isoToNormalized(iso, isoSteps)
+            readout = if (iso == null) "AUTO" else "ISO $iso"
+            title = stringResource(R.string.dial_iso_label)
+            stepOverride = isoSteps.size.coerceAtLeast(1)
+        }
+        ManualDialType.SS -> {
+            val ss by shutterFlow.collectAsStateWithLifecycle()
+            norm = shutterToNormalized(ss, shutterStepsNs)
+            readout = formatShutterLabel(ss)
+            title = stringResource(R.string.dial_ss_label)
+            stepOverride = shutterStepsNs.size.coerceAtLeast(1)
+        }
+        ManualDialType.WB -> {
+            val wb by wbFlow.collectAsStateWithLifecycle()
+            norm = wbToNormalized(wb)
+            readout = wb.shortLabel
+            title = stringResource(R.string.dial_wb_label)
+            stepOverride = 0
+        }
+        ManualDialType.LUT -> {
+            val lut by lutFlow.collectAsStateWithLifecycle()
+            norm = lut.coerceIn(0f, 1f)
+            readout = "${(lut * 100f).roundToInt()}%"
+            title = stringResource(R.string.dial_lut_label)
+            stepOverride = 0
+        }
+    }
+
+    HemisphereArcDial(
+        dialType = dialType,
+        normalizedValue = norm,
+        readoutText = readout,
+        titleText = title,
+        isLandscape = isLandscape,
+        onDragStart = onDragStart,
+        onNormalizedChange = { nextNorm ->
+            when (dialType) {
+                ManualDialType.EV -> onEvChange(minEvStops + nextNorm * evSpan)
+                ManualDialType.ISO -> onIsoChange(normalizedToIso(nextNorm, isoSteps))
+                ManualDialType.SS -> onShutterChange(normalizedToShutter(nextNorm, shutterStepsNs))
+                ManualDialType.WB -> onWbChange(normalizedToWb(nextNorm))
+                ManualDialType.LUT -> onLutChange(nextNorm)
+            }
+        },
+        onDragEnd = onDragEnd,
+        stepCountOverride = stepOverride
+    )
+}
+
+@Composable
 private fun ManualButtonsStripIsolated(
-    evStops: Float,
-    wbPreset: WhiteBalancePreset,
-    lutIntensity: Float,
+    evFlow: StateFlow<Float>,
+    isoFlow: StateFlow<Int?>,
+    shutterFlow: StateFlow<Long?>,
+    wbFlow: StateFlow<WhiteBalancePreset>,
+    lutFlow: StateFlow<Float>,
     activeDial: ManualDialType?,
     isLandscape: Boolean,
     sensorRotationFlow: StateFlow<Float>,
     onToggleDial: (ManualDialType) -> Unit
 ) {
+    val ev by evFlow.collectAsStateWithLifecycle()
+    val iso by isoFlow.collectAsStateWithLifecycle()
+    val ss by shutterFlow.collectAsStateWithLifecycle()
+    val wb by wbFlow.collectAsStateWithLifecycle()
+    val lut by lutFlow.collectAsStateWithLifecycle()
     val rot by sensorRotationFlow.collectAsStateWithLifecycle()
     ManualButtonsStrip(
-        evStops = evStops,
-        wbPreset = wbPreset,
-        lutIntensity = lutIntensity,
+        evStops = ev,
+        isoValue = iso,
+        shutterSpeedNs = ss,
+        wbPreset = wb,
+        lutIntensity = lut,
         activeDial = activeDial,
         isLandscape = isLandscape,
         iconRotationDeg = rot,

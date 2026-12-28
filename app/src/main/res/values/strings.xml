@@ -27,10 +27,14 @@
 
     <!-- Manual Dials -->
     <string name="dial_ev_label">EV</string>
+    <string name="dial_iso_label">ISO</string>
+    <string name="dial_ss_label">SS</string>
     <string name="dial_wb_label">WB</string>
     <string name="dial_lut_label">LUT</string>
     <string name="wb_auto">AUTO</string>
     <string name="cd_manual_ev">Tap to adjust exposure</string>
+    <string name="cd_manual_iso">Tap to adjust ISO sensitivity</string>
+    <string name="cd_manual_ss">Tap to adjust shutter speed</string>
     <string name="cd_manual_wb">Tap to adjust white balance</string>
     <string name="cd_manual_lut">Tap to adjust LUT intensity</string>
 

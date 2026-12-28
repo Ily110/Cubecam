@@ -31,7 +31,7 @@ class LutCameraRenderer(
     private val onCameraTextureReady: (SurfaceTexture) -> Unit,
     private val onVideoFrameEncoded: (Long) -> Unit = {}
 ) {
-    private val glThread = HandlerThread("CubeCamGL", Process.THREAD_PRIORITY_DISPLAY)
+    private val glThread = HandlerThread("CubeCamGL", Process.THREAD_PRIORITY_DEFAULT)
     private lateinit var glHandler: Handler
 
     private var eglCore: EglCore? = null
@@ -64,6 +64,7 @@ class LutCameraRenderer(
     private val texMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
     private val recordMvpMatrix = FloatArray(16)
+    private val xpanRectBuf = FloatArray(4)
 
     // Full-screen quad (positions NDC, texture coords 0..1)
     private val quadPos: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
@@ -452,9 +453,9 @@ class LutCameraRenderer(
 
         // Bake real 65:24 cinema letterbox matte bars when needed for universal playback
         if (applyXpanMask) {
-            val rect = computeXpanNormalizedRect(viewportW, viewportH)
+            fillXpanNormalizedRect(viewportW, viewportH, xpanRectBuf)
             GLES20.glUniform1f(uXpanMaskLoc, 1f)
-            GLES20.glUniform4f(uXpanRectLoc, rect[0], rect[1], rect[2], rect[3])
+            GLES20.glUniform4f(uXpanRectLoc, xpanRectBuf[0], xpanRectBuf[1], xpanRectBuf[2], xpanRectBuf[3])
         } else {
             GLES20.glUniform1f(uXpanMaskLoc, 0f)
             GLES20.glUniform4f(uXpanRectLoc, 0f, 0f, 1f, 1f)
@@ -551,17 +552,26 @@ class LutCameraRenderer(
          * - Landscape (w >= h): the exact same physical bars on TOP and BOTTOM edges (65:24 strip).
          */
         fun computeXpanNormalizedRect(viewportW: Int, viewportH: Int): FloatArray {
-            if (viewportW <= 0 || viewportH <= 0) return floatArrayOf(0f, 0f, 1f, 1f)
-            return if (viewportH > viewportW) {
+            val out = FloatArray(4)
+            fillXpanNormalizedRect(viewportW, viewportH, out)
+            return out
+        }
+
+        fun fillXpanNormalizedRect(viewportW: Int, viewportH: Int, out: FloatArray) {
+            if (viewportW <= 0 || viewportH <= 0) {
+                out[0] = 0f; out[1] = 0f; out[2] = 1f; out[3] = 1f
+                return
+            }
+            if (viewportH > viewportW) {
                 val activeW = (viewportH.toFloat() / XPAN_ASPECT).coerceAtMost(viewportW.toFloat())
                 val activeFracW = (activeW / viewportW.toFloat()).coerceIn(0.1f, 1f)
                 val pad = (1f - activeFracW) * 0.5f
-                floatArrayOf(pad, 0f, 1f - pad, 1f)
+                out[0] = pad; out[1] = 0f; out[2] = 1f - pad; out[3] = 1f
             } else {
                 val activeH = (viewportW.toFloat() / XPAN_ASPECT).coerceAtMost(viewportH.toFloat())
                 val activeFracH = (activeH / viewportH.toFloat()).coerceIn(0.1f, 1f)
                 val pad = (1f - activeFracH) * 0.5f
-                floatArrayOf(0f, pad, 1f, 1f - pad)
+                out[0] = 0f; out[1] = pad; out[2] = 1f; out[3] = 1f - pad
             }
         }
     }

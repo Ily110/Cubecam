@@ -69,6 +69,20 @@ class Camera2Controller(
         private set
     var actualFps: Int = 30
         private set
+    var manualSensorSupported: Boolean = false
+        private set
+    var minIso: Int = 100
+        private set
+    var maxIso: Int = 3200
+        private set
+    var minExposureTimeNs: Long = 250_000L // 1/4000s
+        private set
+    var maxExposureTimeNs: Long = 250_000_000L // 1/4s capped for live viewfinder
+        private set
+    var availableIsoSteps: List<Int> = DEFAULT_ISO_STEPS
+        private set
+    var availableShutterStepsNs: List<Long> = DEFAULT_SHUTTER_STEPS_NS
+        private set
 
     @Volatile private var targetVideoWidth: Int = 1920
     @Volatile private var targetVideoHeight: Int = 1080
@@ -76,6 +90,10 @@ class Camera2Controller(
     @Volatile private var currentEvIndex: Int = 0
     @Volatile private var evAdjusting: Boolean = false
     @Volatile private var currentZoomRatio: Float = 1.0f
+    @Volatile private var manualIso: Int? = null
+    @Volatile private var manualShutterNs: Long? = null
+    @Volatile private var lastAutoIso: Int = 200
+    @Volatile private var lastAutoExposureNs: Long = 16_666_666L
     @Volatile private var eisEnabled: Boolean = true
     @Volatile private var aeLocked: Boolean = false
     @Volatile private var afLocked: Boolean = false
@@ -92,6 +110,14 @@ class Camera2Controller(
         val session = captureSession ?: return@Runnable
         val builder = requestBuilder ?: return@Runnable
         applyZoomToBuilder(builder, currentZoomRatio)
+        runCatching {
+            session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+        }
+    }
+    private val applyPendingExposureRunnable = Runnable {
+        val session = captureSession ?: return@Runnable
+        val builder = requestBuilder ?: return@Runnable
+        applyExposureModeToBuilder(builder)
         runCatching {
             session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
         }
@@ -192,6 +218,35 @@ class Camera2Controller(
                 evSupported = false
             }
             currentEvIndex = currentEvIndex.coerceIn(minEvIndex, maxEvIndex)
+
+            // Read REAL hardware manual sensor capabilities (ISO & Shutter Speed)
+            val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            val hasManualCap = caps?.contains(
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR
+            ) == true
+            val isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+            val expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+            if (hasManualCap && isoRange != null && expRange != null) {
+                manualSensorSupported = true
+                minIso = isoRange.lower.coerceAtLeast(16)
+                maxIso = isoRange.upper.coerceAtLeast(minIso)
+                minExposureTimeNs = expRange.lower.coerceAtLeast(100_000L)
+                // Cap manual shutter at 1/4s so live viewfinder never freezes
+                maxExposureTimeNs = expRange.upper.coerceAtMost(250_000_000L)
+                    .coerceAtLeast(minExposureTimeNs)
+                availableIsoSteps = buildIsoSteps(minIso, maxIso)
+                availableShutterStepsNs = buildShutterSteps(minExposureTimeNs, maxExposureTimeNs)
+            } else {
+                manualSensorSupported = false
+                minIso = 100
+                maxIso = 3200
+                minExposureTimeNs = 250_000L
+                maxExposureTimeNs = 250_000_000L
+                availableIsoSteps = DEFAULT_ISO_STEPS
+                availableShutterStepsNs = DEFAULT_SHUTTER_STEPS_NS
+            }
+            manualIso = manualIso?.coerceIn(minIso, maxIso)
+            manualShutterNs = manualShutterNs?.coerceIn(minExposureTimeNs, maxExposureTimeNs)
 
             val stabModes = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES)
             eisSupported = stabModes?.contains(
@@ -321,7 +376,7 @@ class Camera2Controller(
                     else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
                 applyZoomToBuilder(this, currentZoomRatio)
-                applyEvToBuilder(this, currentEvIndex)
+                applyExposureModeToBuilder(this)
             }
             requestBuilder = builder
             aeLocked = false
@@ -382,6 +437,12 @@ class Camera2Controller(
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
+            if (manualIso == null) {
+                result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (it > 0) lastAutoIso = it }
+            }
+            if (manualShutterNs == null) {
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (it > 0L) lastAutoExposureNs = it }
+            }
             if (focusTriggerPending) {
                 val afState = result.get(CaptureResult.CONTROL_AF_STATE)
                 if (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
@@ -398,7 +459,7 @@ class Camera2Controller(
     fun lockAutoExposure() {
         if (!::camHandler.isInitialized) return
         camHandler.post {
-            if (evAdjusting) return@post
+            if (evAdjusting || manualIso != null || manualShutterNs != null) return@post
             val session = captureSession ?: return@post
             val builder = requestBuilder ?: return@post
             builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
@@ -419,16 +480,19 @@ class Camera2Controller(
         if (!evSupported) return
         val targetIndex = kotlin.math.round(stops / evStepFloat).toInt()
             .coerceIn(minEvIndex, maxEvIndex)
-        if (targetIndex == currentEvIndex && !evAdjusting) return
-        val changed = targetIndex != currentEvIndex
+        val wasManual = manualIso != null || manualShutterNs != null
+        if (targetIndex == currentEvIndex && !evAdjusting && !wasManual) return
+        val changed = targetIndex != currentEvIndex || wasManual
         currentEvIndex = targetIndex
+        manualIso = null
+        manualShutterNs = null
         if (!changed || !::camHandler.isInitialized) return
 
         camHandler.removeCallbacks(lockAeRunnable)
+        camHandler.removeCallbacks(applyPendingExposureRunnable)
         camHandler.post {
             val session = captureSession ?: return@post
             val builder = requestBuilder ?: return@post
-            // AE must be unlocked so the ISP actually converges to the new real exposure index
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
             applyEvToBuilder(builder, currentEvIndex)
@@ -447,12 +511,55 @@ class Camera2Controller(
         }
     }
 
+    /** Real hardware Camera2 manual ISO (null = AUTO). Coalesced so dragging never lags! */
+    fun setManualIso(iso: Int?) {
+        val clamped = iso?.coerceIn(minIso, maxIso)
+        if (clamped == manualIso) return
+        manualIso = clamped
+        if (!manualSensorSupported || !::camHandler.isInitialized) return
+        camHandler.removeCallbacks(lockAeRunnable)
+        camHandler.removeCallbacks(applyPendingExposureRunnable)
+        aeLocked = false
+        camHandler.post(applyPendingExposureRunnable)
+    }
+
+    /** Real hardware Camera2 manual Shutter Speed in nanoseconds (null = AUTO). Coalesced! */
+    fun setManualShutterNs(exposureTimeNs: Long?) {
+        val clamped = exposureTimeNs?.coerceIn(minExposureTimeNs, maxExposureTimeNs)
+        if (clamped == manualShutterNs) return
+        manualShutterNs = clamped
+        if (!manualSensorSupported || !::camHandler.isInitialized) return
+        camHandler.removeCallbacks(lockAeRunnable)
+        camHandler.removeCallbacks(applyPendingExposureRunnable)
+        aeLocked = false
+        camHandler.post(applyPendingExposureRunnable)
+    }
+
+    private fun applyExposureModeToBuilder(builder: CaptureRequest.Builder) {
+        val iso = manualIso
+        val expNs = manualShutterNs
+        if (manualSensorSupported && (iso != null || expNs != null)) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+            val appliedIso = (iso ?: lastAutoIso).coerceIn(minIso, maxIso)
+            val appliedExp = (expNs ?: lastAutoExposureNs).coerceIn(minExposureTimeNs, maxExposureTimeNs)
+            runCatching {
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY, appliedIso)
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, appliedExp)
+                val frameDur = maxOf(appliedExp, 1_000_000_000L / targetFps.coerceIn(15, 60))
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDur)
+            }
+        } else {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            applyEvToBuilder(builder, currentEvIndex)
+        }
+    }
+
     fun setEvAdjusting(active: Boolean) {
         evAdjusting = active
         if (!::camHandler.isInitialized) return
         camHandler.removeCallbacks(lockAeRunnable)
-        if (!active) {
-            // Allow ISP to finish converging to real EV, then lock AE cleanly so exposure never drifts
+        if (!active && manualIso == null && manualShutterNs == null) {
             camHandler.postDelayed(lockAeRunnable, 650L)
         }
     }
@@ -552,22 +659,32 @@ class Camera2Controller(
                 .coerceIn(sensorRect.top, (sensorRect.bottom - boxH).coerceAtLeast(sensorRect.top))
             val afRect = MeteringRectangle(left, top, boxW, boxH, MeteringRectangle.METERING_WEIGHT_MAX)
 
-            // Guarantee AE remains completely locked and untouched
-            builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            // Keep manual ISO/SS untouched; otherwise keep AE locked and untouched
+            val isManualExp = manualSensorSupported && (manualIso != null || manualShutterNs != null)
+            if (isManualExp) {
+                applyExposureModeToBuilder(builder)
+            } else {
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                aeLocked = true
+            }
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRect))
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
 
             focusTriggerPending = true
             afLocked = true
-            aeLocked = true
 
             runCatching {
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
                 val triggerBuilder = cameraDevice?.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
                 targetSurface?.let { triggerBuilder?.addTarget(it) }
                 triggerBuilder?.apply {
-                    set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    if (isManualExp) {
+                        applyExposureModeToBuilder(this)
+                    } else {
+                        set(CaptureRequest.CONTROL_AE_LOCK, true)
+                        applyEvToBuilder(this, currentEvIndex)
+                    }
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
                     set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRect))
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
@@ -577,7 +694,6 @@ class Camera2Controller(
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
-                    applyEvToBuilder(this, currentEvIndex)
                     session.capture(build(), captureCallback, camHandler)
                 }
             }
@@ -597,9 +713,15 @@ class Camera2Controller(
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             runCatching {
+                val isManualExp = manualSensorSupported && (manualIso != null || manualShutterNs != null)
                 val cancelReq = cameraDevice?.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)?.apply {
                     targetSurface?.let { addTarget(it) }
-                    set(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
+                    if (isManualExp) {
+                        applyExposureModeToBuilder(this)
+                    } else {
+                        set(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
+                        applyEvToBuilder(this, currentEvIndex)
+                    }
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
                     set(
@@ -608,7 +730,6 @@ class Camera2Controller(
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
-                    applyEvToBuilder(this, currentEvIndex)
                 }
                 if (cancelReq != null) session.capture(cancelReq.build(), captureCallback, camHandler)
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
@@ -702,5 +823,36 @@ class Camera2Controller(
 
     companion object {
         private const val TAG = "Camera2Controller"
+        val DEFAULT_ISO_STEPS = listOf(100, 160, 200, 320, 400, 640, 800, 1250, 1600, 3200)
+        val DEFAULT_SHUTTER_STEPS_NS = listOf(
+            250_000L,     // 1/4000
+            500_000L,     // 1/2000
+            1_000_000L,   // 1/1000
+            2_000_000L,   // 1/500
+            4_000_000L,   // 1/250
+            8_000_000L,   // 1/125
+            10_000_000L,  // 1/100
+            16_666_667L,  // 1/60
+            20_000_000L,  // 1/50
+            33_333_333L,  // 1/30
+            40_000_000L,  // 1/25
+            66_666_667L,  // 1/15
+            125_000_000L, // 1/8
+            250_000_000L  // 1/4
+        )
+        private val ALL_ISO_STOPS = listOf(
+            50, 64, 80, 100, 125, 160, 200, 250, 320, 400,
+            500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 6400
+        )
+
+        private fun buildIsoSteps(minIso: Int, maxIso: Int): List<Int> {
+            val filtered = ALL_ISO_STOPS.filter { it in minIso..maxIso }
+            return if (filtered.size >= 3) filtered else listOf(minIso, (minIso + maxIso) / 2, maxIso).distinct()
+        }
+
+        private fun buildShutterSteps(minNs: Long, maxNs: Long): List<Long> {
+            val filtered = DEFAULT_SHUTTER_STEPS_NS.filter { it in minNs..maxNs }
+            return if (filtered.size >= 3) filtered else listOf(minNs, 16_666_667L.coerceIn(minNs, maxNs), maxNs).distinct().sorted()
+        }
     }
 }

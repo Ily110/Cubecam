@@ -205,16 +205,22 @@ object GlShaders {
         return shader
     }
 
+    private val WB_3200 = floatArrayOf(0.84f, 0.96f, 1.24f) // Tungsten cool compensation
+    private val WB_5500 = floatArrayOf(1.02f, 1.00f, 0.98f) // Neutral Daylight
+    private val WB_6500 = floatArrayOf(1.10f, 1.01f, 0.90f) // Slightly warm Cloudy
+    private val WB_7500 = floatArrayOf(1.19f, 1.02f, 0.82f) // Warm Shade compensation
+    private val WB_AUTO = floatArrayOf(1.0f, 1.0f, 1.0f)    // Auto
+
     /**
-     * Converts a Kelvin white balance preset (or Auto = 0) into fast linear RGB multiplier gains.
+     * Converts a Kelvin white balance preset (or Auto = 0) into fast zero-allocation RGB gains.
      */
     fun kelvinToWbGain(kelvin: Int): FloatArray {
         return when (kelvin) {
-            3200 -> floatArrayOf(0.84f, 0.96f, 1.24f) // Tungsten cool compensation
-            5500 -> floatArrayOf(1.02f, 1.00f, 0.98f) // Neutral Daylight
-            6500 -> floatArrayOf(1.10f, 1.01f, 0.90f) // Slightly warm Cloudy
-            7500 -> floatArrayOf(1.19f, 1.02f, 0.82f) // Warm Shade compensation
-            else -> floatArrayOf(1.0f, 1.0f, 1.0f)    // Auto
+            3200 -> WB_3200
+            5500 -> WB_5500
+            6500 -> WB_6500
+            7500 -> WB_7500
+            else -> WB_AUTO
         }
     }
 }

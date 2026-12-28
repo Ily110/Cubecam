@@ -38,7 +38,7 @@ import kotlinx.coroutines.withContext
 
 enum class CaptureMode { PHOTO, VIDEO }
 
-enum class ManualDialType { EV, WB, LUT }
+enum class ManualDialType { EV, ISO, SS, WB, LUT }
 
 data class FocusPointUi(
     val normX: Float,
@@ -75,6 +75,9 @@ data class CameraUiState(
     val horizonTiltDeg: Float = 0f,
     val countdownSec: Int = 0,
     val actualVideoFps: Int = 30,
+    val manualSensorSupported: Boolean = false,
+    val isoSteps: List<Int> = Camera2Controller.DEFAULT_ISO_STEPS,
+    val shutterStepsNs: List<Long> = Camera2Controller.DEFAULT_SHUTTER_STEPS_NS,
     val pendingDeleteLut: LutPreset? = null,
     val cameraError: String? = null
 )
@@ -105,6 +108,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _sensorRotationDeg = MutableStateFlow(0f)
     val sensorRotationDeg: StateFlow<Float> = _sensorRotationDeg.asStateFlow()
+
+    // Isolated manual dial StateFlows so dragging EV / ISO / SS / WB / LUT NEVER
+    // recomposes CameraScreen, SurfaceView, TopControlCluster, or ShutterButton!
+    private val _evStops = MutableStateFlow(0.0f)
+    val evStops: StateFlow<Float> = _evStops.asStateFlow()
+
+    private val _isoValue = MutableStateFlow<Int?>(null) // null = AUTO
+    val isoValue: StateFlow<Int?> = _isoValue.asStateFlow()
+
+    private val _shutterSpeedNs = MutableStateFlow<Long?>(null) // null = AUTO
+    val shutterSpeedNs: StateFlow<Long?> = _shutterSpeedNs.asStateFlow()
+
+    private val _wbPreset = MutableStateFlow(WhiteBalancePreset.AUTO)
+    val wbPreset: StateFlow<WhiteBalancePreset> = _wbPreset.asStateFlow()
+
+    private val _lutIntensity = MutableStateFlow(1.0f)
+    val lutIntensity: StateFlow<Float> = _lutIntensity.asStateFlow()
 
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var recordingTimerJob: Job? = null
@@ -159,6 +179,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             settingsRepo.settingsFlow.collect { saved ->
+                _lutIntensity.value = saved.lutIntensity
                 _uiState.update { cur ->
                     cur.copy(
                         settings = saved,
@@ -255,6 +276,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     cameraController.minZoomRatio,
                     cameraController.maxZoomRatio
                 )
+                _evStops.value = _evStops.value.coerceIn(
+                    cameraController.minEvStops,
+                    cameraController.maxEvStops
+                )
                 _uiState.update {
                     it.copy(
                         minZoomRatio = cameraController.minZoomRatio,
@@ -262,7 +287,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         minEvStops = cameraController.minEvStops,
                         maxEvStops = cameraController.maxEvStops,
                         actualVideoFps = cameraController.actualFps,
-                        evStops = it.evStops.coerceIn(cameraController.minEvStops, cameraController.maxEvStops)
+                        manualSensorSupported = cameraController.manualSensorSupported,
+                        isoSteps = cameraController.availableIsoSteps,
+                        shutterStepsNs = cameraController.availableShutterStepsNs,
+                        evStops = _evStops.value
                     )
                 }
             }
@@ -293,7 +321,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         maxZoomRatio = cameraController.maxZoomRatio,
                         minEvStops = cameraController.minEvStops,
                         maxEvStops = cameraController.maxEvStops,
-                        actualVideoFps = cameraController.actualFps
+                        actualVideoFps = cameraController.actualFps,
+                        manualSensorSupported = cameraController.manualSensorSupported,
+                        isoSteps = cameraController.availableIsoSteps,
+                        shutterStepsNs = cameraController.availableShutterStepsNs
                     )
                 }
             }
@@ -363,7 +394,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(activeDial = null) }
         if (closing == ManualDialType.LUT) {
             viewModelScope.launch {
-                settingsRepo.setLutIntensity(_uiState.value.lutIntensity)
+                settingsRepo.setLutIntensity(_lutIntensity.value)
             }
         }
     }
@@ -378,28 +409,55 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         closeDial()
     }
 
-    /** Real Camera2 hardware exposure compensation — ZERO fake shader darkening! */
+    /** Real Camera2 hardware exposure compensation (isolated StateFlow, zero screen churn). */
     fun setEvStops(ev: Float) {
         val minEv = _uiState.value.minEvStops
         val maxEv = _uiState.value.maxEvStops
         val clamped = (kotlin.math.round(ev * 10f) / 10f).coerceIn(minEv, maxEv)
-        if (clamped == _uiState.value.evStops) return
+        val wasManual = _isoValue.value != null || _shutterSpeedNs.value != null
+        if (clamped == _evStops.value && !wasManual) return
+        if (wasManual) {
+            _isoValue.value = null
+            _shutterSpeedNs.value = null
+        }
         glRenderer.evStops = 0f
         cameraController.setExposureCompensationStops(clamped)
-        _uiState.update { it.copy(evStops = clamped) }
+        _evStops.value = clamped
+    }
+
+    /** Real Camera2 manual ISO (null = AUTO). */
+    fun setIso(iso: Int?) {
+        if (iso == _isoValue.value) return
+        if (iso != null && !_uiState.value.manualSensorSupported) {
+            _toasts.tryEmit("Manual ISO unsupported on this lens")
+            return
+        }
+        _isoValue.value = iso
+        cameraController.setManualIso(iso)
+    }
+
+    /** Real Camera2 manual Shutter Speed in nanoseconds (null = AUTO). */
+    fun setShutterSpeedNs(exposureNs: Long?) {
+        if (exposureNs == _shutterSpeedNs.value) return
+        if (exposureNs != null && !_uiState.value.manualSensorSupported) {
+            _toasts.tryEmit("Manual shutter unsupported on this lens")
+            return
+        }
+        _shutterSpeedNs.value = exposureNs
+        cameraController.setManualShutterNs(exposureNs)
     }
 
     fun setWhiteBalance(preset: WhiteBalancePreset) {
-        if (preset == _uiState.value.wbPreset) return
+        if (preset == _wbPreset.value) return
         glRenderer.wbKelvin = preset.kelvin
-        _uiState.update { it.copy(wbPreset = preset) }
+        _wbPreset.value = preset
     }
 
     fun setLutIntensity(intensity: Float) {
         val clamped = (kotlin.math.round(intensity * 100f) / 100f).coerceIn(0f, 1f)
-        if (clamped == _uiState.value.lutIntensity) return
+        if (clamped == _lutIntensity.value) return
         glRenderer.lutIntensity = clamped
-        _uiState.update { it.copy(lutIntensity = clamped) }
+        _lutIntensity.value = clamped
     }
 
     // --- Focus-Only Tap Lock (FLAG_AF) ---
