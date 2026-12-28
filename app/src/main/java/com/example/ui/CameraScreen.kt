@@ -235,11 +235,39 @@ fun CameraScreen(
             CompositionGuidesOverlay(guide = state.settings.compositionGuide)
         }
 
+        // 3b. Zero-lag Horizon Spirit Level
+        HorizonLevelOverlay(
+            tiltDegrees = state.horizonTiltDeg,
+            visible = state.settings.levelGaugeEnabled && state.activeDial == null
+        )
+
         // 4. Focus-Only Optical Reticle
         FocusRingOverlay(
             focusPoint = state.focusPoint,
             onUnlockTap = { viewModel.unlockFocus() }
         )
+
+        // 4b. Top-Right Minimal Spec Readout (e.g. "1080P · 30FPS")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .safeDrawingPadding()
+                .padding(horizontal = 16.dp, vertical = 18.dp)
+                .frostedGlass()
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+                .testTag("video_spec_badge")
+        ) {
+            val resTag = state.settings.videoResolution.label.uppercase()
+            val fpsTag = "${state.actualVideoFps}FPS"
+            val timerTag = if (state.settings.selfTimer.seconds > 0) " · ${state.settings.selfTimer.label.uppercase()}" else ""
+            Text(
+                text = "$resTag · $fpsTag$timerTag",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextPrimary
+            )
+        }
 
         // 5. Top-Left Minimal Control Cluster + Live LUT Drawer
         Column(
@@ -495,6 +523,24 @@ fun CameraScreen(
             }
         }
 
+        // 8b. Crisp center self-timer countdown display
+        if (state.countdownSec > 0) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .frostedGlassElevated()
+                    .padding(horizontal = 28.dp, vertical = 14.dp)
+                    .testTag("self_timer_countdown")
+            ) {
+                Text(
+                    text = state.countdownSec.toString(),
+                    style = MaterialTheme.typography.displaySmall,
+                    color = OpticalAmber
+                )
+            }
+        }
+
         // 9. Crisp 80ms black shutter blink flash overlay
         if (state.isShutterBlinkVisible) {
             Box(
@@ -504,14 +550,20 @@ fun CameraScreen(
             )
         }
 
-        // 10. Minimal Settings Bottom Sheet
+        // 10. Settings Bottom Sheet
         SettingsBottomSheet(
             visible = state.isSettingsOpen,
             settings = state.settings,
             onDismiss = { viewModel.closeSettings() },
+            onVideoResSelected = { viewModel.setVideoResolution(it) },
+            onVideoFpsSelected = { viewModel.setVideoFps(it) },
             onBitrateSelected = { viewModel.setVideoBitrate(it) },
             onPreviewResSelected = { viewModel.setPreviewResolution(it) },
             onGuideSelected = { viewModel.setCompositionGuide(it) },
+            onXpanStampToggled = { viewModel.setXpanStampEnabled(it) },
+            onLevelGaugeToggled = { viewModel.setLevelGaugeEnabled(it) },
+            onSelfTimerSelected = { viewModel.setSelfTimer(it) },
+            onMirrorFrontToggled = { viewModel.setMirrorFrontCamera(it) },
             onAudioToggled = { enabled ->
                 if (enabled && !hasAudioPermission) {
                     onRequestAudioPermission()

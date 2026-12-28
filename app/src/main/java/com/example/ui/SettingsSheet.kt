@@ -33,6 +33,9 @@ import com.example.R
 import com.example.data.CameraSettings
 import com.example.data.CompositionGuide
 import com.example.data.PreviewResolution
+import com.example.data.SelfTimerOption
+import com.example.data.VideoFps
+import com.example.data.VideoResolution
 import com.example.ui.theme.DividerSubtle
 import com.example.ui.theme.FrostedGlassFillStrong
 import com.example.ui.theme.OpticalAmber
@@ -42,11 +45,17 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Minimal frosted bottom sheet exposing only essential controls:
+ * Clean dark hardware Settings bottom sheet:
+ * - Video Resolution (1080p / 720p)
+ * - Video Frame Rate (24 / 30 / 60 fps)
  * - Video Bitrate (12 / 20 / 30 Mbps)
  * - Preview Resolution (720p / 540p)
- * - Composition Guides (Off / 3×3 Grid / 65:24 XPan Bars)
- * - Audio (On / Off)
+ * - Composition Guides (Off / 3×3 Grid / 65:24 XPan)
+ * - XPan Date-Back Stamp (XPAN-II CUBE CAM + date)
+ * - Horizon Level Gauge
+ * - Self-Timer (Off / 3s / 10s)
+ * - Mirror Front Camera
+ * - Audio Recording
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,9 +63,15 @@ fun SettingsBottomSheet(
     visible: Boolean,
     settings: CameraSettings,
     onDismiss: () -> Unit,
+    onVideoResSelected: (VideoResolution) -> Unit,
+    onVideoFpsSelected: (VideoFps) -> Unit,
     onBitrateSelected: (Int) -> Unit,
     onPreviewResSelected: (PreviewResolution) -> Unit,
     onGuideSelected: (CompositionGuide) -> Unit,
+    onXpanStampToggled: (Boolean) -> Unit,
+    onLevelGaugeToggled: (Boolean) -> Unit,
+    onSelfTimerSelected: (SelfTimerOption) -> Unit,
+    onMirrorFrontToggled: (Boolean) -> Unit,
     onAudioToggled: (Boolean) -> Unit
 ) {
     if (!visible) return
@@ -67,7 +82,7 @@ fun SettingsBottomSheet(
         sheetState = sheetState,
         containerColor = FrostedGlassFillStrong,
         scrimColor = Color.Black.copy(alpha = 0.45f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
         Column(
             modifier = Modifier
@@ -92,7 +107,44 @@ fun SettingsBottomSheet(
                 color = TextMuted
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Video Resolution
+            SettingRowLabel(stringResource(R.string.settings_video_res))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = VideoResolution.entries,
+                selected = settings.videoResolution,
+                labelOf = {
+                    when (it) {
+                        VideoResolution.P1080 -> stringResource(R.string.res_1080p)
+                        VideoResolution.P720 -> stringResource(R.string.res_720p)
+                    }
+                },
+                tagPrefix = "setting_vres_",
+                onSelect = onVideoResSelected
+            )
+
+            SettingDivider()
+
+            // Video Frame Rate
+            SettingRowLabel(stringResource(R.string.settings_video_fps))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = VideoFps.entries,
+                selected = settings.videoFps,
+                labelOf = {
+                    when (it) {
+                        VideoFps.FPS_24 -> stringResource(R.string.fps_24)
+                        VideoFps.FPS_30 -> stringResource(R.string.fps_30)
+                        VideoFps.FPS_60 -> stringResource(R.string.fps_60)
+                    }
+                },
+                tagPrefix = "setting_fps_",
+                onSelect = onVideoFpsSelected
+            )
+
+            SettingDivider()
 
             // Video Bitrate
             SettingRowLabel(stringResource(R.string.settings_bitrate))
@@ -105,9 +157,7 @@ fun SettingsBottomSheet(
                 onSelect = onBitrateSelected
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
-            HorizontalDivider(color = DividerSubtle)
-            Spacer(modifier = Modifier.height(18.dp))
+            SettingDivider()
 
             // Preview Resolution
             SettingRowLabel(stringResource(R.string.settings_preview_res))
@@ -125,9 +175,7 @@ fun SettingsBottomSheet(
                 onSelect = onPreviewResSelected
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
-            HorizontalDivider(color = DividerSubtle)
-            Spacer(modifier = Modifier.height(18.dp))
+            SettingDivider()
 
             // Composition Guides
             SettingRowLabel(stringResource(R.string.settings_guides))
@@ -146,9 +194,65 @@ fun SettingsBottomSheet(
                 onSelect = onGuideSelected
             )
 
-            Spacer(modifier = Modifier.height(18.dp))
-            HorizontalDivider(color = DividerSubtle)
-            Spacer(modifier = Modifier.height(18.dp))
+            SettingDivider()
+
+            // XPan Date-Back Stamp
+            SettingRowLabel(stringResource(R.string.settings_xpan_stamp))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = listOf(true, false),
+                selected = settings.xpanStampEnabled,
+                labelOf = { if (it) stringResource(R.string.option_on) else stringResource(R.string.option_off) },
+                tagPrefix = "setting_xpan_stamp_",
+                onSelect = onXpanStampToggled
+            )
+
+            SettingDivider()
+
+            // Horizon Level Gauge
+            SettingRowLabel(stringResource(R.string.settings_level_gauge))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = listOf(true, false),
+                selected = settings.levelGaugeEnabled,
+                labelOf = { if (it) stringResource(R.string.option_on) else stringResource(R.string.option_off) },
+                tagPrefix = "setting_level_",
+                onSelect = onLevelGaugeToggled
+            )
+
+            SettingDivider()
+
+            // Self-Timer
+            SettingRowLabel(stringResource(R.string.settings_self_timer))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = SelfTimerOption.entries,
+                selected = settings.selfTimer,
+                labelOf = {
+                    when (it) {
+                        SelfTimerOption.OFF -> stringResource(R.string.timer_off)
+                        SelfTimerOption.S3 -> stringResource(R.string.timer_3s)
+                        SelfTimerOption.S10 -> stringResource(R.string.timer_10s)
+                    }
+                },
+                tagPrefix = "setting_timer_",
+                onSelect = onSelfTimerSelected
+            )
+
+            SettingDivider()
+
+            // Mirror Front Camera
+            SettingRowLabel(stringResource(R.string.settings_mirror_front))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = listOf(true, false),
+                selected = settings.mirrorFrontCamera,
+                labelOf = { if (it) stringResource(R.string.option_on) else stringResource(R.string.option_off) },
+                tagPrefix = "setting_mirror_",
+                onSelect = onMirrorFrontToggled
+            )
+
+            SettingDivider()
 
             // Audio
             SettingRowLabel(stringResource(R.string.settings_audio))
@@ -162,6 +266,13 @@ fun SettingsBottomSheet(
             )
         }
     }
+}
+
+@Composable
+private fun SettingDivider() {
+    Spacer(modifier = Modifier.height(16.dp))
+    HorizontalDivider(color = DividerSubtle)
+    Spacer(modifier = Modifier.height(16.dp))
 }
 
 @Composable
@@ -195,13 +306,12 @@ private fun <T> SegmentedOptionRow(
                     .then(
                         if (isSelected) {
                             Modifier.frostedGlass(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 fillColor = OpticalAmber,
-                                borderColor = OpticalAmber,
-                                highlightEnabled = false
+                                borderColor = OpticalAmber
                             )
                         } else {
-                            Modifier.frostedGlass(shape = RoundedCornerShape(14.dp))
+                            Modifier.frostedGlass(shape = RoundedCornerShape(12.dp))
                         }
                     )
                     .testTag("$tagPrefix$option")

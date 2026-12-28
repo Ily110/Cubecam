@@ -13,7 +13,10 @@ import com.example.camera.VideoRecorder
 import com.example.data.CameraSettings
 import com.example.data.CompositionGuide
 import com.example.data.PreviewResolution
+import com.example.data.SelfTimerOption
 import com.example.data.SettingsRepository
+import com.example.data.VideoFps
+import com.example.data.VideoResolution
 import com.example.data.WhiteBalancePreset
 import com.example.gl.LutCameraRenderer
 import com.example.lut.LutPreset
@@ -68,6 +71,9 @@ data class CameraUiState(
     val lastMediaUri: Uri? = null,
     val lastMediaThumb: Bitmap? = null,
     val sensorRotationDeg: Float = 0f,
+    val horizonTiltDeg: Float = 0f,
+    val countdownSec: Int = 0,
+    val actualVideoFps: Int = 30,
     val pendingDeleteLut: LutPreset? = null,
     val cameraError: String? = null
 )
@@ -87,6 +93,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var recordingTimerJob: Job? = null
+    private var selfTimerJob: Job? = null
     private var hasCameraPermission = false
     private var hasAudioPermission = false
     private var isResumed = false
@@ -181,6 +188,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun onHorizonTiltChanged(tiltDeg: Float) {
+        if (!_uiState.value.settings.levelGaugeEnabled) return
+        if (_uiState.value.horizonTiltDeg != tiltDeg) {
+            _uiState.update { it.copy(horizonTiltDeg = tiltDeg) }
+        }
+    }
+
     fun onPreviewSurfaceReady(surface: Surface, width: Int, height: Int) {
         glRenderer.setPreviewSurface(surface, width, height)
     }
@@ -211,11 +225,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun openCameraInternal() {
         val st = cameraSurfaceTexture ?: return
         if (cameraController.isCameraActiveFor(cameraController.isFrontCamera)) return
-        val eis = _uiState.value.settings.eisEnabled
+        val settings = _uiState.value.settings
         cameraController.openCamera(
             surfaceTexture = st,
             front = cameraController.isFrontCamera,
-            eis = eis,
+            eis = settings.eisEnabled,
+            targetWidth = settings.videoResolution.width,
+            targetHeight = settings.videoResolution.height,
+            fps = settings.videoFps.fps,
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = cameraController.isFrontCamera
@@ -225,6 +242,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         maxZoomRatio = cameraController.maxZoomRatio,
                         minEvStops = cameraController.minEvStops,
                         maxEvStops = cameraController.maxEvStops,
+                        actualVideoFps = cameraController.actualFps,
                         evStops = it.evStops.coerceIn(cameraController.minEvStops, cameraController.maxEvStops),
                         zoomRatio = it.zoomRatio.coerceIn(cameraController.minZoomRatio, cameraController.maxZoomRatio)
                     )
@@ -238,10 +256,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val st = cameraSurfaceTexture ?: return
         val nextFront = !cameraController.isFrontCamera
         cameraController.setZoomRatio(1.0f)
+        val settings = _uiState.value.settings
         cameraController.openCamera(
             surfaceTexture = st,
             front = nextFront,
-            eis = _uiState.value.settings.eisEnabled,
+            eis = settings.eisEnabled,
+            targetWidth = settings.videoResolution.width,
+            targetHeight = settings.videoResolution.height,
+            fps = settings.videoFps.fps,
             forceReopen = true,
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
@@ -250,7 +272,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     it.copy(
                         zoomRatio = 1.0f,
                         minZoomRatio = cameraController.minZoomRatio,
-                        maxZoomRatio = cameraController.maxZoomRatio
+                        maxZoomRatio = cameraController.maxZoomRatio,
+                        minEvStops = cameraController.minEvStops,
+                        maxEvStops = cameraController.maxEvStops,
+                        actualVideoFps = cameraController.actualFps
                     )
                 }
             }
@@ -260,15 +285,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun retryOpenCamera() {
         val st = cameraSurfaceTexture ?: return
+        val settings = _uiState.value.settings
         _uiState.update { it.copy(cameraError = null) }
         cameraController.openCamera(
             surfaceTexture = st,
             front = cameraController.isFrontCamera,
-            eis = _uiState.value.settings.eisEnabled,
+            eis = settings.eisEnabled,
+            targetWidth = settings.videoResolution.width,
+            targetHeight = settings.videoResolution.height,
+            fps = settings.videoFps.fps,
             forceReopen = true,
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = cameraController.isFrontCamera
+                _uiState.update { it.copy(actualVideoFps = cameraController.actualFps) }
             }
         )
     }
@@ -388,6 +418,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onShutterTap() {
         val state = _uiState.value
+        if (state.countdownSec > 0) {
+            selfTimerJob?.cancel()
+            selfTimerJob = null
+            _uiState.update { it.copy(countdownSec = 0) }
+            return
+        }
         if (state.isRecording) {
             stopVideoRecording()
             return
@@ -395,12 +431,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (state.captureMode == CaptureMode.VIDEO) {
             startVideoRecording()
         } else {
+            val timerSec = state.settings.selfTimer.seconds
+            if (timerSec > 0) {
+                startSelfTimerPhoto(timerSec)
+            } else {
+                captureStillPhoto()
+            }
+        }
+    }
+
+    private fun startSelfTimerPhoto(seconds: Int) {
+        selfTimerJob?.cancel()
+        selfTimerJob = viewModelScope.launch {
+            for (remaining in seconds downTo 1) {
+                _uiState.update { it.copy(countdownSec = remaining) }
+                delay(1000L)
+            }
+            _uiState.update { it.copy(countdownSec = 0) }
             captureStillPhoto()
         }
     }
 
     fun onShutterLongPressStart() {
-        if (!_uiState.value.isRecording) {
+        if (!_uiState.value.isRecording && _uiState.value.countdownSec == 0) {
             startVideoRecording()
         }
     }
@@ -412,11 +465,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onVolumeShutterPressed() {
-        if (_uiState.value.isRecording) {
-            stopVideoRecording()
-        } else {
-            captureStillPhoto()
-        }
+        onShutterTap()
     }
 
     fun captureStillPhoto() {
@@ -429,14 +478,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isShutterBlinkVisible = false) }
         }
 
+        val settings = _uiState.value.settings
         val stream = cameraController.streamSize
         val capW = maxOf(stream.width, stream.height).coerceAtLeast(1280)
         val capH = minOf(stream.width, stream.height).coerceAtLeast(720)
         val isPortraitScreen = displayRotationDegrees == 0 || displayRotationDegrees == 180
-        val isXpan = _uiState.value.settings.compositionGuide == CompositionGuide.XPAN_65_24
+        val isXpan = settings.compositionGuide == CompositionGuide.XPAN_65_24
+        val mirrorFront = cameraController.isFrontCamera && settings.mirrorFrontCamera
 
-        // True XPan panoramic JPEG crop matching the phone's physical bar orientation:
-        // Portrait = vertical 24:65 (708 x 1920), Landscape = horizontal 65:24 (1920 x 708)
+        // Capture full graded frame for XPan so MediaStoreSaver frames it cleanly with
+        // pure-black bars + bottom-left "XPAN-II CUBE CAM" & bottom-right date imprint!
         val outW: Int
         val outH: Int
         if (isXpan) {
@@ -464,7 +515,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     context = getApplication(),
                     bitmap = bitmap,
                     rotationDegrees = 0,
-                    isFrontCamera = false
+                    isFrontCamera = mirrorFront,
+                    xpanFrameWithStamp = isXpan,
+                    includeStampText = settings.xpanStampEnabled
                 )
                 bitmap.recycle()
                 withContext(Dispatchers.Main) {
@@ -495,27 +548,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val isPortrait = displayRotationDegrees == 0 || displayRotationDegrees == 180
         val isXpan = settings.compositionGuide == CompositionGuide.XPAN_65_24
 
-        // True native 65:24 XPan video (1920x704 mod-16 H.264) in Landscape,
-        // with automatic fallback to 1080p baked matte bars so EVERY phone records real XPan!
+        val targetFps = cameraController.actualFps.coerceIn(24, 60)
+
         var recW: Int
         var recH: Int
         var bakeBars = false
         var started: Boolean
 
         if (isXpan && !isPortrait) {
-            // Try genuine native 65:24 ultrawide H.264 first (1920x704)
+            // Try genuine native 65:24 ultrawide H.264 first (e.g. 1920x704 or 1280x464)
             recW = (longEdge / 16) * 16
             recH = ((longEdge / LutCameraRenderer.XPAN_ASPECT).toInt() / 16) * 16
             started = videoRecorder.start(
                 width = recW,
                 height = recH,
                 bitrateMbps = settings.videoBitrateMbps,
-                fps = 30,
+                fps = targetFps,
                 recordAudio = recordAudio,
                 orientationHint = 0
             )
             if (!started) {
-                // Safe universal fallback: 1080p with baked-in cinema matte bars
                 recW = longEdge
                 recH = shortEdge
                 bakeBars = true
@@ -523,7 +575,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     width = recW,
                     height = recH,
                     bitrateMbps = settings.videoBitrateMbps,
-                    fps = 30,
+                    fps = targetFps,
                     recordAudio = recordAudio,
                     orientationHint = 0
                 )
@@ -531,12 +583,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             recW = if (isPortrait) shortEdge else longEdge
             recH = if (isPortrait) longEdge else shortEdge
-            bakeBars = isXpan // Bake real 65:24 cinema matte bars in Portrait XPan recordings
+            bakeBars = isXpan
             started = videoRecorder.start(
                 width = recW,
                 height = recH,
                 bitrateMbps = settings.videoBitrateMbps,
-                fps = 30,
+                fps = targetFps,
                 recordAudio = recordAudio,
                 orientationHint = 0
             )
@@ -661,6 +713,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isSettingsOpen = false) }
     }
 
+    fun setVideoResolution(res: VideoResolution) {
+        viewModelScope.launch { settingsRepo.setVideoResolution(res) }
+        val st = cameraSurfaceTexture ?: return
+        if (!_uiState.value.isRecording) {
+            cameraController.openCamera(
+                surfaceTexture = st,
+                front = cameraController.isFrontCamera,
+                eis = _uiState.value.settings.eisEnabled,
+                targetWidth = res.width,
+                targetHeight = res.height,
+                fps = _uiState.value.settings.videoFps.fps,
+                forceReopen = true,
+                onStreamSizeSelected = { size, _ ->
+                    glRenderer.updateStreamSize(size.width, size.height)
+                    _uiState.update { it.copy(actualVideoFps = cameraController.actualFps) }
+                }
+            )
+        }
+    }
+
+    fun setVideoFps(fps: VideoFps) {
+        viewModelScope.launch { settingsRepo.setVideoFps(fps) }
+        cameraController.setTargetFps(fps.fps) { actual ->
+            _uiState.update { it.copy(actualVideoFps = actual) }
+            if (actual < fps.fps) {
+                _toasts.tryEmit("Camera supports up to ${actual}fps on this lens")
+            }
+        }
+    }
+
     fun setVideoBitrate(mbps: Int) {
         viewModelScope.launch { settingsRepo.setBitrateMbps(mbps) }
     }
@@ -673,6 +755,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setCompositionGuide(guide: CompositionGuide) {
         glRenderer.xpanEnabled = (guide == CompositionGuide.XPAN_65_24)
         viewModelScope.launch { settingsRepo.setCompositionGuide(guide) }
+    }
+
+    fun setXpanStampEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setXpanStampEnabled(enabled) }
+    }
+
+    fun setLevelGaugeEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setLevelGaugeEnabled(enabled) }
+    }
+
+    fun setSelfTimer(timer: SelfTimerOption) {
+        viewModelScope.launch { settingsRepo.setSelfTimer(timer) }
+    }
+
+    fun setMirrorFrontCamera(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setMirrorFrontCamera(enabled) }
     }
 
     fun setAudioEnabled(enabled: Boolean) {
@@ -688,6 +786,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         super.onCleared()
         recordingTimerJob?.cancel()
+        selfTimerJob?.cancel()
         if (_uiState.value.isRecording) {
             videoRecorder.stop()
         }

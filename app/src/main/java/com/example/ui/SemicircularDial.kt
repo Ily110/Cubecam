@@ -20,7 +20,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -51,12 +55,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Full-width interactive hemisphere dial (Leica / Hasselblad optical feel):
- * - Portrait: spans edge-to-edge across the screen width directly above the control buttons,
- *   curving smoothly upward like a full hemisphere.
- * - Landscape: tall sweeping hemisphere curving leftward beside the vertical control column.
- * - Tap the circular button ONCE to open; touch & drag ANYWHERE on this dial with 1:1 instant
- *   response (zero spring lag); lift your finger and the dial fades back out smoothly!
+ * Ultra-smooth full-width interactive hemisphere dial (local GPU-phase drag state -> zero screen lag!):
+ * - Tap EV / WB / LUT circular button ONCE to open.
+ * - Drag ANYWHERE on the hemisphere with instant 1:1 physical wheel feel.
+ * - EV scrolling uses natural opposite wheel direction: drag DOWN -> lowers EV, drag UP -> raises EV
+ *   (and in Portrait also responds naturally to vertical OR horizontal drag!).
+ * - Lift finger -> dial smoothly fades back out.
  */
 @Composable
 fun HemisphereArcDial(
@@ -73,6 +77,13 @@ fun HemisphereArcDial(
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
 
+    // Local float state read ONLY in Canvas draw scope during drag -> 60/90fps zero recomposition!
+    var isDragging by remember(dialType) { mutableStateOf(false) }
+    var dragNorm by remember(dialType) { mutableFloatStateOf(normalizedValue.coerceIn(0f, 1f)) }
+    if (!isDragging) {
+        dragNorm = normalizedValue.coerceIn(0f, 1f)
+    }
+
     val currentNormRef by rememberUpdatedState(normalizedValue.coerceIn(0f, 1f))
     val onStartRef by rememberUpdatedState(onDragStart)
     val onChangeRef by rememberUpdatedState(onNormalizedChange)
@@ -82,7 +93,7 @@ fun HemisphereArcDial(
     val detentSteps = when (dialType) {
         ManualDialType.EV -> 40
         ManualDialType.WB -> 4
-        ManualDialType.LUT -> 20
+        ManualDialType.LUT -> 25
     }
 
     val dialModifier = if (isLandscape) {
@@ -99,12 +110,14 @@ fun HemisphereArcDial(
         modifier = dialModifier
             .testTag("semicircular_dial_${dialType.name.lowercase(Locale.US)}")
             .pointerInput(dialType) {
-                val travelPx = with(density) { (if (landscapeRef) 240.dp else 260.dp).toPx() }
+                val travelPx = with(density) { (if (landscapeRef) 230.dp else 250.dp).toPx() }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     val startPos = down.position
                     val startNorm = currentNormRef
+                    dragNorm = startNorm
+                    isDragging = true
                     var lastDetent = (startNorm * detentSteps).roundToInt()
                     onStartRef()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -113,28 +126,38 @@ fun HemisphereArcDial(
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id }
                         if (change == null || !change.pressed) {
+                            isDragging = false
                             onEndRef()
                             break
                         }
 
-                        val axisDelta = if (landscapeRef) {
-                            -(change.position.y - startPos.y) // drag up increases value
-                        } else {
-                            change.position.x - startPos.x    // drag right increases value
+                        val dx = change.position.x - startPos.x
+                        val dy = change.position.y - startPos.y
+
+                        // EV uses natural wheel direction: dragging DOWN lowers EV, UP raises EV!
+                        val axisDelta = when {
+                            dialType == ManualDialType.EV && landscapeRef -> -dy
+                            dialType == ManualDialType.EV && !landscapeRef -> {
+                                if (abs(dy) >= abs(dx) * 0.85f) -dy else -dx
+                            }
+                            landscapeRef -> -dy
+                            else -> dx
                         }
+
                         val nextNorm = (startNorm + axisDelta / travelPx).coerceIn(0f, 1f)
+                        dragNorm = nextNorm
+
                         val detent = (nextNorm * detentSteps).roundToInt()
                         if (detent != lastDetent) {
                             lastDetent = detent
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onChangeRef(detent.toFloat() / detentSteps.toFloat())
                         }
-                        onChangeRef(nextNorm)
                         change.consume()
                     }
                 }
             }
     ) {
-        // Direct GPU-drawn arc + ticks (no per-frame Compose allocations, zero lag!)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -142,9 +165,8 @@ fun HemisphereArcDial(
         ) {
             val w = size.width
             val h = size.height
-            val norm = currentNormRef
+            val norm = dragNorm
 
-            // Compute a generous true hemisphere spanning across the full screen width/height
             val radius: Float
             val cx: Float
             val cy: Float
@@ -165,15 +187,15 @@ fun HemisphereArcDial(
                 sweepDeg = 116f
             }
 
-            // Sleek flat dark optical dome fill (no blurry shadows, zero GPU readback!)
+            // Sleek dark optical dome (flat, zero GPU backdrop readback!)
             drawCircle(
-                color = Color(0xBD0A0A0C),
+                color = Color(0xC20A0A0C),
                 radius = radius,
                 center = Offset(cx, cy)
             )
-            // Razor-thin hairline outer rim
+            // Hairline outer rim
             drawArc(
-                color = Color(0x47FFFFFF),
+                color = Color(0x4AFFFFFF),
                 startAngle = startDeg,
                 sweepAngle = sweepDeg,
                 useCenter = false,
@@ -182,7 +204,6 @@ fun HemisphereArcDial(
                 style = Stroke(width = 1.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            // Crisp optical scale ticks rotating 1:1 beneath the fixed amber center needle
             val tickCount = when (dialType) {
                 ManualDialType.EV -> 40
                 ManualDialType.WB -> 4
@@ -201,9 +222,12 @@ fun HemisphereArcDial(
             val minorLen = 10.dp.toPx()
             val outerPad = 5.dp.toPx()
 
+            // Opposite wheel orientation for EV so ticks roll directly WITH your finger
+            val tickDirection = if (dialType == ManualDialType.EV) -1f else 1f
+
             for (i in 0..tickCount) {
                 val t = i.toFloat() / tickCount.toFloat()
-                val angleDeg = centerAngle + (t - norm) * spanDeg
+                val angleDeg = centerAngle + tickDirection * (t - norm) * spanDeg
                 if (angleDeg < startDeg + 4f || angleDeg > startDeg + sweepDeg - 4f) continue
 
                 val rad = angleDeg * (PI / 180.0)
@@ -254,7 +278,6 @@ fun HemisphereArcDial(
             )
         }
 
-        // Crisp readout anchored inside the hemisphere crown
         val readoutAlign = if (isLandscape) Alignment.CenterEnd else Alignment.BottomCenter
         val readoutPad = if (isLandscape) {
             Modifier.padding(end = 18.dp)

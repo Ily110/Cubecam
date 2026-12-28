@@ -86,6 +86,8 @@ class LutCameraRenderer(
     @Volatile var streamHeight: Int = 1080
     @Volatile var previewWidth: Int = 720
     @Volatile var previewHeight: Int = 1600
+    @Volatile private var cachedSurfaceW: Int = 0
+    @Volatile private var cachedSurfaceH: Int = 0
     @Volatile var displayRotationDegrees: Int = 0
     @Volatile var isFrontCamera: Boolean = false
     @Volatile var isRecording: Boolean = false
@@ -200,6 +202,8 @@ class LutCameraRenderer(
                 }
                 previewWidth = width.coerceAtLeast(1)
                 previewHeight = height.coerceAtLeast(1)
+                cachedSurfaceW = 0
+                cachedSurfaceH = 0
             }
         }
     }
@@ -207,6 +211,8 @@ class LutCameraRenderer(
     fun updatePreviewSize(width: Int, height: Int) {
         previewWidth = width.coerceAtLeast(1)
         previewHeight = height.coerceAtLeast(1)
+        cachedSurfaceW = 0
+        cachedSurfaceH = 0
     }
 
     fun updateStreamSize(width: Int, height: Int) {
@@ -325,7 +331,15 @@ class LutCameraRenderer(
 
             // 1. Render to viewfinder preview surface (exact 1:1 square-pixel center crop)
             if (hasPreview) {
-                val (sw, sh) = core.querySurfaceSize(previewEglSurface)
+                var sw = cachedSurfaceW
+                var sh = cachedSurfaceH
+                if (sw <= 0 || sh <= 0) {
+                    val queried = core.querySurfaceSize(previewEglSurface)
+                    sw = queried.first
+                    sh = queried.second
+                    cachedSurfaceW = sw
+                    cachedSurfaceH = sh
+                }
                 if (sw > 0 && sh > 0) {
                     computeExactCenterCropMvp(mvpMatrix, sw, sh, flipY = false)
                     drawQuad(sw, sh, mvpMatrix, applyXpanMask = false)
@@ -333,6 +347,8 @@ class LutCameraRenderer(
                         core.makeCurrent(dummySurface)
                         core.releaseSurface(previewEglSurface)
                         previewEglSurface = EGL14.EGL_NO_SURFACE
+                        cachedSurfaceW = 0
+                        cachedSurfaceH = 0
                     }
                 }
             }
@@ -406,9 +422,6 @@ class LutCameraRenderer(
         applyXpanMask: Boolean
     ) {
         GLES20.glViewport(0, 0, viewportW, viewportH)
-        GLES20.glClearColor(0f, 0f, 0f, 1f)
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-
         GLES20.glUseProgram(program)
 
         GLES20.glEnableVertexAttribArray(0)

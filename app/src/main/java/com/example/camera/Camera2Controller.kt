@@ -67,7 +67,12 @@ class Camera2Controller(
         private set
     var evSupported: Boolean = false
         private set
+    var actualFps: Int = 30
+        private set
 
+    @Volatile private var targetVideoWidth: Int = 1920
+    @Volatile private var targetVideoHeight: Int = 1080
+    @Volatile private var targetFps: Int = 30
     @Volatile private var currentEvIndex: Int = 0
     @Volatile private var evAdjusting: Boolean = false
     @Volatile private var currentZoomRatio: Float = 1.0f
@@ -100,11 +105,18 @@ class Camera2Controller(
         surfaceTexture: SurfaceTexture,
         front: Boolean = false,
         eis: Boolean = true,
+        targetWidth: Int = targetVideoWidth,
+        targetHeight: Int = targetVideoHeight,
+        fps: Int = targetFps,
         forceReopen: Boolean = false,
         onStreamSizeSelected: (Size, Int) -> Unit = { _, _ -> }
     ) {
         if (!::camHandler.isInitialized) start()
-        if (!forceReopen && isOpeningOrOpen && isFrontCamera == front && currentSurfaceTexture === surfaceTexture && !closedExplicitly) {
+        val sizeChanged = (targetWidth != targetVideoWidth || targetHeight != targetVideoHeight)
+        targetVideoWidth = targetWidth
+        targetVideoHeight = targetHeight
+        targetFps = fps
+        if (!forceReopen && !sizeChanged && isOpeningOrOpen && isFrontCamera == front && currentSurfaceTexture === surfaceTexture && !closedExplicitly) {
             return
         }
         currentSurfaceTexture = surfaceTexture
@@ -180,7 +192,7 @@ class Camera2Controller(
 
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val choices = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
-            streamSize = pickBest1080pSize(choices)
+            streamSize = pickBestSizeFor(choices, targetVideoWidth, targetVideoHeight)
             surfaceTexture.setDefaultBufferSize(streamSize.width, streamSize.height)
             onStreamSizeSelected(streamSize, sensorOrientation)
 
@@ -291,7 +303,10 @@ class Camera2Controller(
                 set(CaptureRequest.CONTROL_AE_LOCK, false)
                 set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
                 set(CaptureRequest.CONTROL_AWB_LOCK, false)
-                pickTargetFpsRange()?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                pickTargetFpsRange(targetFps)?.let {
+                    set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it)
+                    actualFps = it.upper
+                } ?: run { actualFps = 30 }
                 set(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
                     if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
@@ -492,6 +507,26 @@ class Camera2Controller(
         }
     }
 
+    /** Switches target video frame rate (24 / 30 / 60) live without interrupting preview. */
+    fun setTargetFps(fps: Int, onResolved: (actualFps: Int) -> Unit = {}) {
+        targetFps = fps
+        if (!::camHandler.isInitialized) return
+        camHandler.post {
+            val range = pickTargetFpsRange(fps)
+            val resolved = range?.upper ?: 30
+            actualFps = resolved
+            val session = captureSession
+            val builder = requestBuilder
+            if (session != null && builder != null && range != null) {
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+                runCatching {
+                    session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+                }
+            }
+            onResolved(resolved)
+        }
+    }
+
     /**
      * Focus-ONLY tap lock (FLAG_AF behavior):
      * Sets ONLY CONTROL_AF_REGIONS and triggers CONTROL_AF_TRIGGER_START while keeping
@@ -602,26 +637,31 @@ class Camera2Controller(
         } ?: cameraManager.cameraIdList.firstOrNull()
     }
 
-    private fun pickBest1080pSize(sizes: Array<Size>): Size {
-        if (sizes.isEmpty()) return Size(1280, 720)
-        // Prefer exact 1920x1080 for crisp 1080p LUT-graded video & JPEG stills
-        sizes.firstOrNull { it.width == 1920 && it.height == 1080 }?.let { return it }
-        // Otherwise pick closest 16:9 size <= 1920px wide
-        val candidates16x9 = sizes.filter {
-            it.width <= 1920 && abs((it.width.toFloat() / it.height) - (16f / 9f)) < 0.08f
+    private fun pickBestSizeFor(sizes: Array<Size>, targetW: Int, targetH: Int): Size {
+        if (sizes.isEmpty()) return Size(targetW.coerceAtMost(1280), targetH.coerceAtMost(720))
+        sizes.firstOrNull { it.width == targetW && it.height == targetH }?.let { return it }
+        val targetAspect = targetW.toFloat() / targetH.toFloat()
+        val candidates = sizes.filter {
+            it.width <= targetW && abs((it.width.toFloat() / it.height) - targetAspect) < 0.08f
         }
-        return candidates16x9.maxByOrNull { it.width * it.height }
-            ?: sizes.filter { it.width <= 1920 }.maxByOrNull { it.width * it.height }
+        return candidates.maxByOrNull { it.width * it.height }
+            ?: sizes.filter { it.width <= targetW }.maxByOrNull { it.width * it.height }
             ?: sizes.first()
     }
 
-    private fun pickTargetFpsRange(): Range<Int>? {
+    private fun pickTargetFpsRange(desiredFps: Int): Range<Int>? {
         val ranges = activeCharacteristics
             ?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             ?: return null
-        return ranges.firstOrNull { it.lower == 30 && it.upper == 30 }
-            ?: ranges.filter { it.upper == 30 }.maxByOrNull { it.lower }
-            ?: ranges.maxByOrNull { it.upper }
+        // Exact fixed range preferred (e.g. [24,24], [30,30], [60,60])
+        ranges.firstOrNull { it.lower == desiredFps && it.upper == desiredFps }?.let { return it }
+        // Variable range targeting exact upper fps with highest lower bound
+        ranges.filter { it.upper == desiredFps }.maxByOrNull { it.lower }?.let { return it }
+        // Closest supported range capped <= desiredFps (fallback to highest available if all > desired)
+        ranges.filter { it.upper <= desiredFps }
+            .maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
+            ?.let { return it }
+        return ranges.maxWithOrNull(compareBy<Range<Int>> { it.upper }.thenBy { it.lower })
     }
 
     fun close() {

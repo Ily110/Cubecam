@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
     private var orientationListener: OrientationEventListener? = null
     private var displayManager: DisplayManager? = null
     private var lastIconRot: Float = Float.NaN
+    private var lastTiltDeg: Int = 999
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -178,6 +179,15 @@ class MainActivity : ComponentActivity() {
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
+
+                // Compute smooth throttled horizon roll tilt relative to nearest 90° cardinal axis
+                val rawMod = orientation % 90
+                val tilt = if (rawMod <= 45) -rawMod else (90 - rawMod)
+                if (kotlin.math.abs(tilt - lastTiltDeg) >= 1) {
+                    lastTiltDeg = tilt
+                    viewModel.onHorizonTiltChanged(tilt.toFloat())
+                }
+
                 val snapped = when (orientation) {
                     in 65..115 -> 90
                     in 155..205 -> 180
