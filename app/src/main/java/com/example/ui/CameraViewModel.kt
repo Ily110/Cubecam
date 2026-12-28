@@ -14,7 +14,7 @@ import com.example.camera.MotionStabilizer
 import com.example.camera.VideoRecorder
 import com.example.data.CameraSettings
 import com.example.data.CompositionGuide
-import com.example.data.MotionBlurMode
+import com.example.data.FlashMode
 import com.example.data.PreviewResolution
 import com.example.data.SelfTimerOption
 import com.example.data.SettingsRepository
@@ -77,6 +77,8 @@ data class CameraUiState(
     val sensorRotationDeg: Float = 0f,
     val countdownSec: Int = 0,
     val actualVideoFps: Int = 30,
+    val flashMode: FlashMode = FlashMode.OFF,
+    val flashSupported: Boolean = false,
     val manualSensorSupported: Boolean = false,
     val isoSteps: List<Int> = Camera2Controller.DEFAULT_ISO_STEPS,
     val shutterStepsNs: List<Long> = Camera2Controller.DEFAULT_SHUTTER_STEPS_NS,
@@ -152,6 +154,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 maxZoomRatio = cameraControllerZoomMax(),
                 minEvStops = cameraControllerEvMin(),
                 maxEvStops = cameraControllerEvMax(),
+                flashSupported = cameraControllerFlashSupported(),
                 focusPoint = if (!afLocked) null else state.focusPoint
             )
         }
@@ -161,6 +164,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private fun cameraControllerZoomMax(): Float = runCatching { cameraController.maxZoomRatio }.getOrDefault(4f)
     private fun cameraControllerEvMin(): Float = runCatching { cameraController.minEvStops }.getOrDefault(-2f)
     private fun cameraControllerEvMax(): Float = runCatching { cameraController.maxEvStops }.getOrDefault(2f)
+    private fun cameraControllerFlashSupported(): Boolean = runCatching { cameraController.flashSupported }.getOrDefault(false)
 
     val glRenderer = LutCameraRenderer(
         onCameraTextureReady = { st ->
@@ -199,7 +203,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 glRenderer.lutIntensity = saved.lutIntensity
-                glRenderer.motionBlurStrength = saved.motionBlurMode.strength
                 glRenderer.xpanEnabled = (saved.compositionGuide == CompositionGuide.XPAN_65_24)
                 glRenderer.eisEnabled = saved.eisEnabled
                 val shouldStabilize = isResumed && saved.eisEnabled
@@ -272,6 +275,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         isResumed = false
         lastStabilizerActive = false
         motionStabilizer.stop()
+        if (_uiState.value.flashMode != FlashMode.OFF) {
+            cameraController.setTorchEnabled(false)
+            if (_uiState.value.flashMode == FlashMode.TORCH) {
+                _uiState.update { it.copy(flashMode = FlashMode.OFF) }
+            }
+        }
         if (_uiState.value.isRecording) {
             stopVideoRecording()
         }
@@ -307,6 +316,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         minEvStops = cameraController.minEvStops,
                         maxEvStops = cameraController.maxEvStops,
                         actualVideoFps = cameraController.actualFps,
+                        flashSupported = cameraController.flashSupported,
                         manualSensorSupported = cameraController.manualSensorSupported,
                         isoSteps = cameraController.availableIsoSteps,
                         shutterStepsNs = cameraController.availableShutterStepsNs,
@@ -321,6 +331,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (_uiState.value.isRecording) return
         val st = cameraSurfaceTexture ?: return
         val nextFront = !cameraController.isFrontCamera
+        cameraController.setTorchEnabled(false)
         cameraController.setZoomRatio(1.0f)
         val settings = _uiState.value.settings
         cameraController.openCamera(
@@ -342,6 +353,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         minEvStops = cameraController.minEvStops,
                         maxEvStops = cameraController.maxEvStops,
                         actualVideoFps = cameraController.actualFps,
+                        flashSupported = cameraController.flashSupported,
+                        flashMode = if (cameraController.flashSupported) it.flashMode else FlashMode.OFF,
                         manualSensorSupported = cameraController.manualSensorSupported,
                         isoSteps = cameraController.availableIsoSteps,
                         shutterStepsNs = cameraController.availableShutterStepsNs
@@ -350,7 +363,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         )
         _zoomRatio.value = 1.0f
-        _uiState.update { it.copy(focusPoint = null, afLocked = false) }
+        _uiState.update { it.copy(focusPoint = null, afLocked = false, flashMode = FlashMode.OFF) }
     }
 
     fun retryOpenCamera() {
@@ -368,7 +381,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = cameraController.isFrontCamera
-                _uiState.update { it.copy(actualVideoFps = cameraController.actualFps) }
+                _uiState.update {
+                    it.copy(
+                        actualVideoFps = cameraController.actualFps,
+                        flashSupported = cameraController.flashSupported
+                    )
+                }
             }
         )
     }
@@ -582,7 +600,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun captureStillPhoto() {
-        if (_uiState.value.isCapturingPhoto) return
+        val currentState = _uiState.value
+        if (currentState.isCapturingPhoto) return
+
+        val needsFlashBurst = currentState.flashMode == FlashMode.ON &&
+            currentState.flashSupported &&
+            !cameraController.isFrontCamera
+
+        if (!needsFlashBurst) {
+            performStillCapture(turnOffTorchAfter = false)
+            return
+        }
+
+        _uiState.update { it.copy(isCapturingPhoto = true) }
+        cameraController.setTorchEnabled(true)
+        viewModelScope.launch {
+            delay(280L)
+            performStillCapture(turnOffTorchAfter = true)
+        }
+    }
+
+    private fun performStillCapture(turnOffTorchAfter: Boolean) {
         // Monotonic sequence counter guarantees the shutter curtain animation NEVER gets cancelled mid-fade
         _uiState.update {
             it.copy(
@@ -618,6 +656,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         glRenderer.requestStillCapture(outW, outH, cropToXpan = isXpan) { bitmap ->
+            if (turnOffTorchAfter && _uiState.value.flashMode != FlashMode.TORCH) {
+                cameraController.setTorchEnabled(false)
+            }
             if (bitmap == null) {
                 _uiState.update { it.copy(isCapturingPhoto = false) }
                 _toasts.tryEmit("Could not capture photo")
@@ -664,6 +705,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         isStartingRecording = true
         pendingStopAfterStart = false
         soundPlayer.mutedForRecording = true
+        if (_uiState.value.flashMode == FlashMode.ON && _uiState.value.flashSupported) {
+            cameraController.setTorchEnabled(true)
+        }
         _recordingElapsedSec.value = 0L
         _uiState.update { it.copy(isRecording = true) }
 
@@ -716,12 +760,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (!started) {
                     pendingStopAfterStart = false
                     soundPlayer.mutedForRecording = false
+                    if (_uiState.value.flashMode == FlashMode.ON) {
+                        cameraController.setTorchEnabled(false)
+                    }
                     _uiState.update { it.copy(isRecording = false) }
                     _toasts.tryEmit("Could not start video recording")
                     return@withContext
                 }
                 if (pendingStopAfterStart || !isResumed) {
                     pendingStopAfterStart = false
+                    if (_uiState.value.flashMode == FlashMode.ON) {
+                        cameraController.setTorchEnabled(false)
+                    }
                     _uiState.update { it.copy(isRecording = false) }
                     viewModelScope.launch(Dispatchers.IO) {
                         try {
@@ -756,6 +806,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!_uiState.value.isRecording && !isStartingRecording) return
         recordingTimerJob?.cancel()
         recordingTimerJob = null
+        if (_uiState.value.flashMode == FlashMode.ON) {
+            cameraController.setTorchEnabled(false)
+        }
         _recordingElapsedSec.value = 0L
         _uiState.update { it.copy(isRecording = false) }
 
@@ -900,9 +953,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsRepo.setBitrateMbps(mbps) }
     }
 
-    fun setMotionBlurMode(mode: MotionBlurMode) {
-        glRenderer.motionBlurStrength = mode.strength
-        viewModelScope.launch { settingsRepo.setMotionBlurMode(mode) }
+    fun cycleFlashMode() {
+        val state = _uiState.value
+        if (!state.flashSupported) return
+        glRenderer.pauseHistogramFor(400L)
+        val next = when (state.flashMode) {
+            FlashMode.OFF -> FlashMode.ON
+            FlashMode.ON -> FlashMode.TORCH
+            FlashMode.TORCH -> FlashMode.OFF
+        }
+        _uiState.update { it.copy(flashMode = next) }
+        val torchOn = next == FlashMode.TORCH || (next == FlashMode.ON && state.isRecording)
+        cameraController.setTorchEnabled(torchOn)
+        soundPlayer.playToggleClick()
+        val label = when (next) {
+            FlashMode.OFF -> "Flash OFF"
+            FlashMode.ON -> "Flash ON"
+            FlashMode.TORCH -> "Torch ON"
+        }
+        _toasts.tryEmit(label)
     }
 
     fun setPreviewResolution(res: PreviewResolution) {

@@ -63,6 +63,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.FlashMode
 import com.example.data.PreviewResolution
 import com.example.data.WhiteBalancePreset
 import com.example.ui.theme.OpticalAmber
@@ -252,12 +253,15 @@ fun CameraScreen(
             TopControlClusterIsolated(
                 isLutDrawerOpen = state.isLutDrawerOpen,
                 hasActiveLut = state.settings.activeLutId != null,
+                flashMode = state.flashMode,
+                flashSupported = state.flashSupported,
                 aeLocked = state.aeLocked,
                 isRecording = state.isRecording,
                 recordingElapsedFlow = viewModel.recordingElapsedSec,
                 sensorRotationFlow = viewModel.sensorRotationDeg,
                 onSmileyClick = viewModel::toggleLutDrawer,
                 onSettingsClick = viewModel::openSettings,
+                onFlashClick = viewModel::cycleFlashMode,
                 onSwitchCameraClick = viewModel::switchCamera
             )
 
@@ -566,7 +570,6 @@ fun CameraScreen(
             onVideoResSelected = viewModel::setVideoResolution,
             onVideoFpsSelected = viewModel::setVideoFps,
             onBitrateSelected = viewModel::setVideoBitrate,
-            onMotionBlurSelected = viewModel::setMotionBlurMode,
             onPreviewResSelected = viewModel::setPreviewResolution,
             onGuideSelected = viewModel::setCompositionGuide,
             onSelfTimerSelected = viewModel::setSelfTimer,
@@ -712,12 +715,15 @@ private fun CameraViewfinderHost(
 private fun TopControlClusterIsolated(
     isLutDrawerOpen: Boolean,
     hasActiveLut: Boolean,
+    flashMode: FlashMode,
+    flashSupported: Boolean,
     aeLocked: Boolean,
     isRecording: Boolean,
     recordingElapsedFlow: StateFlow<Long>,
     sensorRotationFlow: StateFlow<Float>,
     onSmileyClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onFlashClick: () -> Unit,
     onSwitchCameraClick: () -> Unit
 ) {
     val elapsed by recordingElapsedFlow.collectAsStateWithLifecycle()
@@ -725,12 +731,15 @@ private fun TopControlClusterIsolated(
     TopControlCluster(
         isLutDrawerOpen = isLutDrawerOpen,
         hasActiveLut = hasActiveLut,
+        flashMode = flashMode,
+        flashSupported = flashSupported,
         aeLocked = aeLocked,
         isRecording = isRecording,
         recordingElapsedSec = elapsed,
         iconRotationDeg = rot,
         onSmileyClick = onSmileyClick,
         onSettingsClick = onSettingsClick,
+        onFlashClick = onFlashClick,
         onSwitchCameraClick = onSwitchCameraClick
     )
 }

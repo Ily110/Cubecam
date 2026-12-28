@@ -46,17 +46,16 @@ enum class WhiteBalancePreset(val kelvin: Int, val shortLabel: String) {
     K7500(7500, "7500K")
 }
 
-enum class MotionBlurMode(val strength: Float, val label: String) {
-    OFF(0f, "Off"),
-    NATURAL(0.42f, "180°"),
-    STRONG(0.62f, "Strong")
+enum class FlashMode(val label: String) {
+    OFF("Off"),
+    ON("On"),
+    TORCH("Torch")
 }
 
 data class CameraSettings(
     val videoResolution: VideoResolution = VideoResolution.P1080,
     val videoFps: VideoFps = VideoFps.FPS_30,
     val videoBitrateMbps: Int = 20,
-    val motionBlurMode: MotionBlurMode = MotionBlurMode.NATURAL,
     val previewResolution: PreviewResolution = PreviewResolution.P720,
     val compositionGuide: CompositionGuide = CompositionGuide.OFF,
     val mirrorFrontCamera: Boolean = true,
@@ -75,7 +74,6 @@ class SettingsRepository(private val context: Context) {
         val VIDEO_RES = stringPreferencesKey("video_res")
         val VIDEO_FPS = intPreferencesKey("video_fps")
         val BITRATE_MBPS = intPreferencesKey("bitrate_mbps")
-        val MOTION_BLUR = stringPreferencesKey("motion_blur")
         val PREVIEW_RES = stringPreferencesKey("preview_res")
         val COMP_GUIDE = stringPreferencesKey("comp_guide")
         val MIRROR_FRONT = booleanPreferencesKey("mirror_front")
@@ -89,7 +87,6 @@ class SettingsRepository(private val context: Context) {
     val settingsFlow: Flow<CameraSettings> = context.settingsDataStore.data.map { prefs ->
         val vResName = prefs[Keys.VIDEO_RES] ?: VideoResolution.P1080.name
         val fpsVal = prefs[Keys.VIDEO_FPS] ?: VideoFps.FPS_30.fps
-        val blurName = prefs[Keys.MOTION_BLUR] ?: MotionBlurMode.NATURAL.name
         val resName = prefs[Keys.PREVIEW_RES] ?: PreviewResolution.P720.name
         val guideName = prefs[Keys.COMP_GUIDE] ?: CompositionGuide.OFF.name
         val timerVal = prefs[Keys.SELF_TIMER] ?: 0
@@ -98,8 +95,6 @@ class SettingsRepository(private val context: Context) {
                 .getOrDefault(VideoResolution.P1080),
             videoFps = VideoFps.entries.firstOrNull { it.fps == fpsVal } ?: VideoFps.FPS_30,
             videoBitrateMbps = prefs[Keys.BITRATE_MBPS] ?: 20,
-            motionBlurMode = runCatching { MotionBlurMode.valueOf(blurName) }
-                .getOrDefault(MotionBlurMode.NATURAL),
             previewResolution = runCatching { PreviewResolution.valueOf(resName) }
                 .getOrDefault(PreviewResolution.P720),
             compositionGuide = runCatching { CompositionGuide.valueOf(guideName) }
@@ -123,10 +118,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setBitrateMbps(mbps: Int) {
         context.settingsDataStore.edit { it[Keys.BITRATE_MBPS] = mbps }
-    }
-
-    suspend fun setMotionBlurMode(mode: MotionBlurMode) {
-        context.settingsDataStore.edit { it[Keys.MOTION_BLUR] = mode.name }
     }
 
     suspend fun setPreviewResolution(res: PreviewResolution) {

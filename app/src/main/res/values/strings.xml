@@ -24,6 +24,9 @@
     <string name="af_locked_badge">AF LOCK</string>
     <string name="cd_af_unlock">Unlock autofocus</string>
     <string name="cd_switch_camera">Switch camera</string>
+    <string name="cd_flash_off">Flash off, tap to turn on</string>
+    <string name="cd_flash_on">Flash on, tap for torch</string>
+    <string name="cd_flash_torch">Torch on, tap to turn off</string>
 
     <!-- Manual Dials -->
     <string name="dial_ev_label">EV</string>
@@ -54,10 +57,6 @@
     <string name="settings_video_res">Video Resolution</string>
     <string name="settings_video_fps">Video Frame Rate</string>
     <string name="settings_bitrate">Video Bitrate</string>
-    <string name="settings_motion_blur">Video Motion Blur</string>
-    <string name="motion_blur_off">Off</string>
-    <string name="motion_blur_180">180°</string>
-    <string name="motion_blur_strong">Strong</string>
     <string name="settings_preview_res">Preview Resolution</string>
     <string name="settings_guides">Composition Guides</string>
     <string name="settings_self_timer">Self-Timer</string>

@@ -72,7 +72,6 @@ class LutCameraRenderer(
 
     private var program = 0
     private var passthroughProgram = 0
-    private var copyProgram = 0
     private var cameraTexId = 0
     private var lutTexId = 0
     private var cameraSurfaceTexture: SurfaceTexture? = null
@@ -94,16 +93,6 @@ class LutCameraRenderer(
     private var uPtTexMatrixLoc = -1
     private var uPtMvpMatrixLoc = -1
     private var uPtCameraTexLoc = -1
-    private var uCopyTexLoc = -1
-
-    // Single lazy accumulation FBO for cinematic shutter motion blur (allocated ONLY while recording!)
-    private var mbFboId = 0
-    private var mbTexId = 0
-    private var mbWidth = 0
-    private var mbHeight = 0
-    private var mbPrimed = false
-    private var lastMbStrength = -1f
-    @Volatile var motionBlurStrength: Float = 0.42f
 
     private val texMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
@@ -272,11 +261,6 @@ class LutCameraRenderer(
                 uPtCameraTexLoc = GLES20.glGetUniformLocation(passthroughProgram, "uCameraTex")
             }
 
-            copyProgram = GlShaders.createCopy2dProgram(usedEs3)
-            if (copyProgram != 0) {
-                uCopyTexLoc = GLES20.glGetUniformLocation(copyProgram, "uTex")
-            }
-
             uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
             uMvpMatrixLoc = GLES20.glGetUniformLocation(program, "uMvpMatrix")
             uCameraTexLoc = GLES20.glGetUniformLocation(program, "uCameraTex")
@@ -399,7 +383,6 @@ class LutCameraRenderer(
             encoderHeight = height
             encoderBakesXpanBars = bakeXpanBars
             recordStartNs = 0L
-            mbPrimed = false
             isRecording = encoderEglSurface != EGL14.EGL_NO_SURFACE
         }
     }
@@ -411,7 +394,6 @@ class LutCameraRenderer(
             encoderBakesXpanBars = false
             val core = eglCore ?: return@post
             core.makeCurrent(dummySurface)
-            releaseMotionBlurFbo()
             core.releaseSurface(encoderEglSurface)
             encoderEglSurface = EGL14.EGL_NO_SURFACE
         }
@@ -509,54 +491,24 @@ class LutCameraRenderer(
                 }
             }
 
-            // 2. Render directly to MediaCodec encoder surface (with optional temporal shutter motion blur!)
+            // 2. Render directly to MediaCodec encoder surface (1080p OR native 65:24 1920x704 + real EIS!)
             if (isRecording && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
                 core.makeCurrent(encoderEglSurface)
                 val tsNs = System.nanoTime()
                 if (recordStartNs == 0L) recordStartNs = tsNs
                 computeExactCenterCropMvp(recordMvpMatrix, encoderWidth, encoderHeight, flipY = false, applyEis = true)
-
-                val blur = motionBlurStrength.coerceIn(0f, 0.80f)
-                if (abs(blur - lastMbStrength) > 0.01f) {
-                    lastMbStrength = blur
-                    mbPrimed = false
-                }
-                val useMotionBlur = blur > 0.01f && copyProgram != 0 &&
-                    ensureMotionBlurFbo(encoderWidth, encoderHeight)
-
-                if (useMotionBlur) {
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, mbFboId)
-                    if (!mbPrimed) {
-                        GLES20.glDisable(GLES20.GL_BLEND)
-                        drawQuad(encoderWidth, encoderHeight, recordMvpMatrix, applyXpanMask = encoderBakesXpanBars)
-                        mbPrimed = true
-                    } else {
-                        val newAlpha = (1f - blur).coerceIn(0.15f, 1f)
-                        GLES20.glEnable(GLES20.GL_BLEND)
-                        GLES20.glBlendColor(0f, 0f, 0f, newAlpha)
-                        GLES20.glBlendFunc(GLES20.GL_CONSTANT_ALPHA, GLES20.GL_ONE_MINUS_CONSTANT_ALPHA)
-                        drawQuad(encoderWidth, encoderHeight, recordMvpMatrix, applyXpanMask = encoderBakesXpanBars)
-                        GLES20.glDisable(GLES20.GL_BLEND)
-                    }
-                    GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-                    drawCopy2d(encoderWidth, encoderHeight, mbTexId)
-                } else {
-                    if (mbFboId != 0) releaseMotionBlurFbo()
-                    drawQuad(
-                        encoderWidth,
-                        encoderHeight,
-                        recordMvpMatrix,
-                        applyXpanMask = encoderBakesXpanBars
-                    )
-                }
-
+                drawQuad(
+                    encoderWidth,
+                    encoderHeight,
+                    recordMvpMatrix,
+                    applyXpanMask = encoderBakesXpanBars
+                )
                 core.setPresentationTime(encoderEglSurface, tsNs)
                 if (core.swapBuffers(encoderEglSurface)) {
                     onVideoFrameEncoded(tsNs)
                 } else {
                     isRecording = false
                     core.makeCurrent(dummySurface)
-                    releaseMotionBlurFbo()
                     core.releaseSurface(encoderEglSurface)
                     encoderEglSurface = EGL14.EGL_NO_SURFACE
                 }
@@ -821,80 +773,6 @@ class LutCameraRenderer(
         GLES20.glDisableVertexAttribArray(1)
     }
 
-    private fun ensureMotionBlurFbo(width: Int, height: Int): Boolean {
-        if (width <= 0 || height <= 0) return false
-        if (mbFboId != 0 && mbTexId != 0 && mbWidth == width && mbHeight == height) {
-            return true
-        }
-        releaseMotionBlurFbo()
-        return runCatching {
-            val fbos = IntArray(1)
-            val texs = IntArray(1)
-            GLES20.glGenFramebuffers(1, fbos, 0)
-            GLES20.glGenTextures(1, texs, 0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texs[0])
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexImage2D(
-                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
-                width, height, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
-            )
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbos[0])
-            GLES20.glFramebufferTexture2D(
-                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
-                GLES20.GL_TEXTURE_2D, texs[0], 0
-            )
-            val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) {
-                mbFboId = fbos[0]
-                mbTexId = texs[0]
-                mbWidth = width
-                mbHeight = height
-                mbPrimed = false
-                true
-            } else {
-                GLES20.glDeleteFramebuffers(1, fbos, 0)
-                GLES20.glDeleteTextures(1, texs, 0)
-                false
-            }
-        }.getOrElse {
-            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
-            false
-        }
-    }
-
-    private fun releaseMotionBlurFbo() {
-        if (mbTexId != 0) {
-            GLES20.glDeleteTextures(1, intArrayOf(mbTexId), 0)
-            mbTexId = 0
-        }
-        if (mbFboId != 0) {
-            GLES20.glDeleteFramebuffers(1, intArrayOf(mbFboId), 0)
-            mbFboId = 0
-        }
-        mbWidth = 0
-        mbHeight = 0
-        mbPrimed = false
-    }
-
-    private fun drawCopy2d(viewportW: Int, viewportH: Int, texId: Int) {
-        GLES20.glViewport(0, 0, viewportW, viewportH)
-        GLES20.glUseProgram(copyProgram)
-        GLES20.glEnableVertexAttribArray(0)
-        GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quadPos)
-        GLES20.glEnableVertexAttribArray(1)
-        GLES20.glVertexAttribPointer(1, 2, GLES20.GL_FLOAT, false, 0, quadTex)
-        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
-        GLES20.glUniform1i(uCopyTexLoc, 0)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        GLES20.glDisableVertexAttribArray(0)
-        GLES20.glDisableVertexAttribArray(1)
-    }
-
     /**
      * Exact square-pixel center-crop transform:
      * Inspects the actual Camera2 SurfaceTexture transform matrix to detect whether the sensor
@@ -996,10 +874,8 @@ class LutCameraRenderer(
                             GLES30.glDeleteBuffers(2, histPbos, 0)
                             histUsesPbo = false
                         }
-                        releaseMotionBlurFbo()
                         if (program != 0) GLES20.glDeleteProgram(program)
                         if (passthroughProgram != 0) GLES20.glDeleteProgram(passthroughProgram)
-                        if (copyProgram != 0) GLES20.glDeleteProgram(copyProgram)
                         core.releaseSurface(previewEglSurface)
                         core.releaseSurface(encoderEglSurface)
                         core.releaseSurface(dummySurface)

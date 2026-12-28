@@ -65,6 +65,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.FlashMode
 import com.example.data.WhiteBalancePreset
 import com.example.ui.theme.FocusGreen
 import com.example.ui.theme.OpticalAmber
@@ -88,12 +89,15 @@ import kotlin.math.roundToInt
 fun TopControlCluster(
     isLutDrawerOpen: Boolean,
     hasActiveLut: Boolean,
+    flashMode: FlashMode,
+    flashSupported: Boolean,
     aeLocked: Boolean,
     isRecording: Boolean,
     recordingElapsedSec: Long,
     iconRotationDeg: Float,
     onSmileyClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onFlashClick: () -> Unit,
     onSwitchCameraClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -104,9 +108,15 @@ fun TopControlCluster(
         animationSpec = tween(160),
         label = "lut_icon_tint"
     )
+    val flashIconTint by animateColorAsState(
+        targetValue = if (flashMode != FlashMode.OFF) OpticalAmber else TextPrimary,
+        animationSpec = tween(160),
+        label = "flash_icon_tint"
+    )
 
     val smileyInteraction = remember { MutableInteractionSource() }
     val settingsInteraction = remember { MutableInteractionSource() }
+    val flashInteraction = remember { MutableInteractionSource() }
     val switchInteraction = remember { MutableInteractionSource() }
 
     Row(
@@ -169,6 +179,52 @@ fun TopControlCluster(
                         .size(19.dp)
                         .graphicsLayer { rotationZ = animatedRot }
                 )
+            }
+
+            AnimatedVisibility(
+                visible = flashSupported,
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120))
+            ) {
+                val flashRes = when (flashMode) {
+                    FlashMode.OFF -> R.drawable.ic_flash_off
+                    FlashMode.ON -> R.drawable.ic_flash_on
+                    FlashMode.TORCH -> R.drawable.ic_flash_torch
+                }
+                val flashDesc = when (flashMode) {
+                    FlashMode.OFF -> stringResource(R.string.cd_flash_off)
+                    FlashMode.ON -> stringResource(R.string.cd_flash_on)
+                    FlashMode.TORCH -> stringResource(R.string.cd_flash_torch)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.5.dp)
+                            .height(16.dp)
+                            .background(Color(0x22FFFFFF))
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .pressBounce(flashInteraction, scaleDown = 0.86f)
+                            .testTag("flash_toggle_button")
+                            .clickable(
+                                interactionSource = flashInteraction,
+                                indication = null,
+                                onClick = onFlashClick
+                            )
+                    ) {
+                        Icon(
+                            painter = painterResource(flashRes),
+                            contentDescription = flashDesc,
+                            tint = flashIconTint,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer { rotationZ = animatedRot }
+                        )
+                    }
+                }
             }
 
             AnimatedVisibility(

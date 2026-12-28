@@ -51,6 +51,8 @@ class Camera2Controller(
         private set
     var eisSupported: Boolean = false
         private set
+    var flashSupported: Boolean = false
+        private set
     var minZoomRatio: Float = 1.0f
         private set
     var maxZoomRatio: Float = 4.0f
@@ -95,6 +97,7 @@ class Camera2Controller(
     @Volatile private var lastAutoIso: Int = 200
     @Volatile private var lastAutoExposureNs: Long = 16_666_666L
     @Volatile private var eisEnabled: Boolean = true
+    @Volatile private var torchEnabled: Boolean = false
     /** Only enable HAL multi-frame EIS when our real-time GL MotionStabilizer has no sensor. */
     @Volatile var useHalEis: Boolean = false
     @Volatile private var aeLocked: Boolean = false
@@ -259,6 +262,7 @@ class Camera2Controller(
             eisSupported = stabModes?.contains(
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
             ) == true
+            flashSupported = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val choices = map?.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray()
@@ -384,6 +388,7 @@ class Camera2Controller(
                 )
                 applyZoomToBuilder(this, currentZoomRatio)
                 applyExposureModeToBuilder(this)
+                applyFlashToBuilder(this)
             }
             requestBuilder = builder
             aeLocked = false
@@ -612,6 +617,38 @@ class Camera2Controller(
         }
     }
 
+    /** Turns the rear camera LED torch on/off immediately on the active repeating session. */
+    fun setTorchEnabled(enabled: Boolean, onApplied: () -> Unit = {}) {
+        val target = enabled && flashSupported
+        torchEnabled = target
+        if (!::camHandler.isInitialized) {
+            onApplied()
+            return
+        }
+        camHandler.post {
+            val session = captureSession
+            val builder = requestBuilder
+            if (session != null && builder != null) {
+                applyFlashToBuilder(builder)
+                runCatching {
+                    session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+                }
+            }
+            onApplied()
+        }
+    }
+
+    private fun applyFlashToBuilder(builder: CaptureRequest.Builder) {
+        val mode = if (flashSupported && torchEnabled) {
+            CaptureRequest.FLASH_MODE_TORCH
+        } else {
+            CaptureRequest.FLASH_MODE_OFF
+        }
+        runCatching {
+            builder.set(CaptureRequest.FLASH_MODE, mode)
+        }
+    }
+
     /** Switches target video frame rate (24 / 30 / 60) live without interrupting preview. */
     fun setTargetFps(fps: Int, onResolved: (actualFps: Int) -> Unit = {}) {
         targetFps = fps
@@ -692,6 +729,7 @@ class Camera2Controller(
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
+                    applyFlashToBuilder(this)
                     session.capture(build(), captureCallback, camHandler)
                 }
             }
@@ -737,6 +775,7 @@ class Camera2Controller(
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
+                    applyFlashToBuilder(this)
                 }
                 if (cancelReq != null) session.capture(cancelReq.build(), captureCallback, camHandler)
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
@@ -814,6 +853,7 @@ class Camera2Controller(
         requestBuilder = null
         aeLocked = false
         afLocked = false
+        torchEnabled = false
         focusTriggerPending = false
     }
 

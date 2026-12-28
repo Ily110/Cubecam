@@ -185,47 +185,6 @@ object GlShaders {
         }
     """.trimIndent()
 
-    val COPY_VERTEX_ES3: String = """
-        #version 300 es
-        layout(location = 0) in vec4 aPosition;
-        layout(location = 1) in vec4 aTexCoord;
-        out vec2 vTexCoord;
-        void main() {
-            gl_Position = aPosition;
-            vTexCoord = aTexCoord.xy;
-        }
-    """.trimIndent()
-
-    val COPY_FRAGMENT_ES3: String = """
-        #version 300 es
-        precision mediump float;
-        in vec2 vTexCoord;
-        layout(location = 0) out vec4 fragColor;
-        uniform sampler2D uTex;
-        void main() {
-            fragColor = vec4(texture(uTex, vTexCoord).rgb, 1.0);
-        }
-    """.trimIndent()
-
-    val COPY_VERTEX_ES2: String = """
-        attribute vec4 aPosition;
-        attribute vec4 aTexCoord;
-        varying vec2 vTexCoord;
-        void main() {
-            gl_Position = aPosition;
-            vTexCoord = aTexCoord.xy;
-        }
-    """.trimIndent()
-
-    val COPY_FRAGMENT_ES2: String = """
-        precision mediump float;
-        varying vec2 vTexCoord;
-        uniform sampler2D uTex;
-        void main() {
-            gl_FragColor = vec4(texture2D(uTex, vTexCoord).rgb, 1.0);
-        }
-    """.trimIndent()
-
     fun createProgram(isEs3: Boolean): Int {
         val vsSrc = if (isEs3) VERTEX_SHADER_ES3 else VERTEX_SHADER_ES2
         val fsSrc = if (isEs3) FRAGMENT_SHADER_ES3 else FRAGMENT_SHADER_ES2
@@ -235,12 +194,6 @@ object GlShaders {
     fun createPassthroughProgram(isEs3: Boolean): Int {
         val vsSrc = if (isEs3) VERTEX_SHADER_ES3 else VERTEX_SHADER_ES2
         val fsSrc = if (isEs3) PASSTHROUGH_FRAGMENT_ES3 else PASSTHROUGH_FRAGMENT_ES2
-        return linkProgram(vsSrc, fsSrc, isEs3)
-    }
-
-    fun createCopy2dProgram(isEs3: Boolean): Int {
-        val vsSrc = if (isEs3) COPY_VERTEX_ES3 else COPY_VERTEX_ES2
-        val fsSrc = if (isEs3) COPY_FRAGMENT_ES3 else COPY_FRAGMENT_ES2
         return linkProgram(vsSrc, fsSrc, isEs3)
     }
 
