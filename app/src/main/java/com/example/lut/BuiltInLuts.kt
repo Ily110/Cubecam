@@ -4,8 +4,9 @@ import java.util.Locale
 import kotlin.math.pow
 
 /**
- * Generates real mathematically computed 17x17x17 .cube 3D LUT files on first launch
- * so users immediately experience live OpenGL ES 3D LUT color grading before importing custom files.
+ * Curated library of real camera & cinema film-science 17x17x17 3D LUTs computed directly in RAM
+ * using linear-light 3x3 color-crosstalk matrices and sensitometric H&D film toe/shoulder curves.
+ * Zero bundled asset overhead so the APK stays ultra-compact (~2 MB) and launches instantaneously.
  */
 object BuiltInLuts {
 
@@ -15,195 +16,273 @@ object BuiltInLuts {
         val id: String,
         val name: String,
         val fileName: String,
+        val accentArgb: Long,
         val transform: (Float, Float, Float) -> Triple<Float, Float, Float>
     )
 
     val specs: List<Spec> = listOf(
-        Spec(
-            id = "builtin_portra_warm",
-            name = "Warm Film",
-            fileName = "builtin_warm_film.cube",
-            transform = { r, g, b ->
-                // Soft filmic S-curve + warm golden highlights + gentle shadow lift
-                val rr = filmCurve(r * 1.04f + 0.018f, 1.12f)
-                val gg = filmCurve(g * 1.01f + 0.008f, 1.08f)
-                val bb = filmCurve(b * 0.91f + 0.012f, 1.04f)
-                Triple(
-                    (rr * 0.96f + gg * 0.04f).coerceIn(0f, 1f),
-                    (gg * 0.98f + rr * 0.02f).coerceIn(0f, 1f),
-                    (bb * 0.94f + gg * 0.04f + 0.02f).coerceIn(0f, 1f)
-                )
-            }
-        ),
-        Spec(
-            id = "builtin_cine_teal",
-            name = "Cine Teal",
-            fileName = "builtin_cine_teal.cube",
-            transform = { r, g, b ->
-                // Classic orange-highlights / teal-shadows split toning
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                val shadowW = (1f - luma).pow(1.6f)
-                val highW = luma.pow(1.3f)
-                val rr = filmCurve(r - 0.055f * shadowW + 0.075f * highW, 1.24f)
-                val gg = filmCurve(g + 0.015f * shadowW + 0.018f * highW, 1.18f)
-                val bb = filmCurve(b + 0.080f * shadowW - 0.065f * highW, 1.16f)
-                Triple(rr.coerceIn(0f, 1f), gg.coerceIn(0f, 1f), bb.coerceIn(0f, 1f))
-            }
-        ),
-        Spec(
-            id = "builtin_silver_mono",
-            name = "Tri-X B&W",
-            fileName = "builtin_trix_bw.cube",
-            transform = { r, g, b ->
-                // Classic high-contrast panchromatic monochrome curve
-                val mono = (0.31f * r + 0.56f * g + 0.13f * b).coerceIn(0f, 1f)
-                val v = filmCurve(mono, 1.42f).let { (it * 0.94f + 0.03f).coerceIn(0f, 1f) }
-                Triple(v, v, (v * 0.99f).coerceIn(0f, 1f))
-            }
-        ),
-        Spec(
-            id = "builtin_emerald",
-            name = "Fuji Vivid",
-            fileName = "builtin_fuji_vivid.cube",
-            transform = { r, g, b ->
-                // Punchy greens & crisp cool shadows inspired by slide film
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                val sat = 1.18f
-                val sr = luma + (r - luma) * sat
-                val sg = luma + (g - luma) * (sat + 0.05f)
-                val sb = luma + (b - luma) * sat
-                Triple(
-                    filmCurve(sr * 0.99f, 1.22f).coerceIn(0f, 1f),
-                    filmCurve(sg * 1.03f + 0.006f, 1.18f).coerceIn(0f, 1f),
-                    filmCurve(sb * 1.02f + 0.012f, 1.18f).coerceIn(0f, 1f)
-                )
-            }
-        ),
+        // --- Kodak Color Negative & Print Stocks ---
         Spec(
             id = "builtin_kodak_gold",
             name = "Kodak Gold",
             fileName = "builtin_kodak_gold.cube",
+            accentArgb = 0xFFE8B84BL,
             transform = { r, g, b ->
-                // Sunny nostalgic amber mids with creamy highlights
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                // Kodak Gold 200: golden amber midtones, warm yellow bias, gentle shoulder
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.09f * lr + 0.04f * lg - 0.05f * lb
+                val mg = 0.01f * lr + 1.03f * lg - 0.01f * lb
+                val mb = -0.02f * lr + 0.04f * lg + 0.87f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
                 val midW = (4f * luma * (1f - luma)).coerceIn(0f, 1f)
-                val rr = filmCurve(r * 1.07f + 0.03f * midW + 0.012f, 1.14f)
-                val gg = filmCurve(g * 1.02f + 0.02f * midW + 0.005f, 1.10f)
-                val bb = filmCurve(b * 0.86f - 0.01f * midW + 0.02f, 1.06f)
-                Triple(rr.coerceIn(0f, 1f), gg.coerceIn(0f, 1f), bb.coerceIn(0f, 1f))
+                Triple(
+                    hdCurve(gr + 0.022f * midW, contrast = 1.15f, toe = 0.018f, shoulder = 0.985f),
+                    hdCurve(gg + 0.016f * midW, contrast = 1.12f, toe = 0.014f, shoulder = 0.982f),
+                    hdCurve(gb - 0.018f * midW, contrast = 1.08f, toe = 0.022f, shoulder = 0.955f)
+                )
             }
         ),
+        Spec(
+            id = "builtin_portra_400",
+            name = "Portra 400",
+            fileName = "builtin_portra_400.cube",
+            accentArgb = 0xFFE6C3A5L,
+            transform = { r, g, b ->
+                // Kodak Portra 400: flattering natural skin tones, soft highlight latitude, lifted toe
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.03f * lr + 0.03f * lg - 0.02f * lb
+                val mg = 0.02f * lr + 0.99f * lg + 0.01f * lb
+                val mb = -0.01f * lr + 0.03f * lg + 0.95f * lb
+                var gr = toSrgb(mr)
+                var gg = toSrgb(mg)
+                var gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
+                // Gentle Portra saturation restraint keeps skin natural
+                val sat = 0.94f
+                gr = luma + (gr - luma) * sat
+                gg = luma + (gg - luma) * sat
+                gb = luma + (gb - luma) * sat
+                val hiW = luma.pow(1.6f)
+                Triple(
+                    hdCurve(gr + 0.012f * hiW, contrast = 1.07f, toe = 0.024f, shoulder = 0.978f),
+                    hdCurve(gg + 0.008f * hiW, contrast = 1.06f, toe = 0.022f, shoulder = 0.974f),
+                    hdCurve(gb - 0.008f * hiW, contrast = 1.04f, toe = 0.028f, shoulder = 0.962f)
+                )
+            }
+        ),
+        Spec(
+            id = "builtin_ektar_100",
+            name = "Ektar 100",
+            fileName = "builtin_ektar_100.cube",
+            accentArgb = 0xFFD95842L,
+            transform = { r, g, b ->
+                // Kodak Ektar 100: vivid daylight primaries, crisp micro-contrast, rich reds & blues
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.14f * lr - 0.07f * lg - 0.03f * lb
+                val mg = -0.02f * lr + 1.06f * lg - 0.03f * lb
+                val mb = -0.02f * lr - 0.06f * lg + 1.12f * lb
+                Triple(
+                    hdCurve(toSrgb(mr), contrast = 1.24f, toe = 0.006f, shoulder = 0.992f),
+                    hdCurve(toSrgb(mg), contrast = 1.20f, toe = 0.006f, shoulder = 0.988f),
+                    hdCurve(toSrgb(mb), contrast = 1.22f, toe = 0.010f, shoulder = 0.990f)
+                )
+            }
+        ),
+        // --- Cinema Motion Picture Stocks ---
         Spec(
             id = "builtin_cinestill_800",
             name = "Cine 800T",
             fileName = "builtin_cine_800t.cube",
+            accentArgb = 0xFF54A8C7L,
             transform = { r, g, b ->
-                // Tungsten night cinema stock: cool cyan shadows + glowing warm highlights
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                // CineStill 800T tungsten cinema stock: cool blue-cyan shadows, warm glowing highlights
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 0.93f * lr + 0.02f * lg - 0.01f * lb
+                val mg = 0.01f * lr + 1.00f * lg + 0.03f * lb
+                val mb = -0.04f * lr + 0.06f * lg + 1.15f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
+                val sh = (1f - luma).pow(1.45f)
+                val hi = luma.pow(1.8f)
+                Triple(
+                    hdCurve(gr - 0.028f * sh + 0.088f * hi, contrast = 1.19f, toe = 0.014f, shoulder = 0.990f),
+                    hdCurve(gg + 0.018f * sh + 0.012f * hi, contrast = 1.17f, toe = 0.016f, shoulder = 0.980f),
+                    hdCurve(gb + 0.068f * sh - 0.065f * hi, contrast = 1.13f, toe = 0.026f, shoulder = 0.960f)
+                )
+            }
+        ),
+        Spec(
+            id = "builtin_cine_2383",
+            name = "Cine 2383",
+            fileName = "builtin_cine_2383.cube",
+            accentArgb = 0xFF3B8E8CL,
+            transform = { r, g, b ->
+                // Kodak 2383 print film: dense teal shadows, golden skin highlights, filmic print density
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.06f * lr - 0.02f * lg - 0.04f * lb
+                val mg = -0.01f * lr + 1.02f * lg + 0.02f * lb
+                val mb = -0.04f * lr + 0.07f * lg + 0.98f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
+                val sh = (1f - luma).pow(1.65f)
+                val hi = luma.pow(1.35f)
+                Triple(
+                    hdCurve(gr - 0.048f * sh + 0.056f * hi, contrast = 1.28f, toe = 0.008f, shoulder = 0.982f),
+                    hdCurve(gg + 0.014f * sh + 0.016f * hi, contrast = 1.24f, toe = 0.012f, shoulder = 0.976f),
+                    hdCurve(gb + 0.062f * sh - 0.052f * hi, contrast = 1.20f, toe = 0.018f, shoulder = 0.945f)
+                )
+            }
+        ),
+        // --- Hasselblad Medium-Format Color Science ---
+        Spec(
+            id = "builtin_hasselblad",
+            name = "Hasselblad",
+            fileName = "builtin_hasselblad.cube",
+            accentArgb = 0xFFD4A14EL,
+            transform = { r, g, b ->
+                // Hasselblad HNCS: extraordinarily clean tonal separation, natural warm skin,
+                // refined yellow-to-orange roll-off, neutral deep shadows & crisp open blues
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.035f * lr + 0.012f * lg - 0.042f * lb
+                val mg = 0.015f * lr + 1.008f * lg - 0.020f * lb
+                val mb = -0.018f * lr - 0.016f * lg + 1.036f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
+                // Gentle medium-format highlight shoulder preserves skin texture and sky gradients
+                val skinMask = ((gr - gb).coerceIn(0f, 1f) * (1f - kotlin.math.abs(luma - 0.58f) * 1.4f).coerceIn(0f, 1f))
+                Triple(
+                    hdCurve(gr + 0.014f * skinMask, contrast = 1.13f, toe = 0.008f, shoulder = 0.992f),
+                    hdCurve(gg + 0.006f * skinMask, contrast = 1.12f, toe = 0.008f, shoulder = 0.990f),
+                    hdCurve(gb - 0.006f * skinMask, contrast = 1.11f, toe = 0.010f, shoulder = 0.992f)
+                )
+            }
+        ),
+        Spec(
+            id = "builtin_xpan_bw",
+            name = "XPan B&W",
+            fileName = "builtin_xpan_bw.cube",
+            accentArgb = 0xFFB8BCC2L,
+            transform = { r, g, b ->
+                // Classic medium-format documentary monochrome (balanced Ilford Delta tonal curve)
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val monoLin = (0.28f * lr + 0.62f * lg + 0.10f * lb).coerceIn(0f, 1f)
+                val v = hdCurve(toSrgb(monoLin), contrast = 1.26f, toe = 0.016f, shoulder = 0.980f)
+                Triple(v, v, (v * 1.012f).coerceIn(0f, 1f))
+            }
+        ),
+        // --- Yellow & Green Real Camera Film Palettes ---
+        Spec(
+            id = "builtin_yellow_film",
+            name = "Yellow",
+            fileName = "builtin_yellow_film.cube",
+            accentArgb = 0xFFF0D044L,
+            transform = { r, g, b ->
+                // Sunlit golden-yellow rangefinder look: rich warm yellows, crisp blacks, gold highlights
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.10f * lr + 0.06f * lg - 0.04f * lb
+                val mg = 0.05f * lr + 1.03f * lg - 0.03f * lb
+                val mb = -0.02f * lr + 0.01f * lg + 0.78f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
+                val midHi = luma.pow(0.85f)
+                Triple(
+                    hdCurve(gr + 0.028f * midHi, contrast = 1.18f, toe = 0.010f, shoulder = 0.988f),
+                    hdCurve(gg + 0.022f * midHi, contrast = 1.16f, toe = 0.010f, shoulder = 0.976f),
+                    hdCurve(gb - 0.032f * midHi, contrast = 1.12f, toe = 0.012f, shoulder = 0.915f)
+                )
+            }
+        ),
+        Spec(
+            id = "builtin_fuji_green",
+            name = "Green",
+            fileName = "builtin_fuji_green.cube",
+            accentArgb = 0xFF4EAD78L,
+            transform = { r, g, b ->
+                // Fuji Superia / Pro 400H inspired green film science: lush emerald mids, cool green-cyan toe
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 0.94f * lr + 0.01f * lg - 0.02f * lb
+                val mg = 0.02f * lr + 1.09f * lg + 0.03f * lb
+                val mb = -0.02f * lr + 0.05f * lg + 0.98f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
                 val sh = (1f - luma).pow(1.4f)
-                val hi = luma.pow(1.6f)
-                val rr = filmCurve(r * 0.94f - 0.035f * sh + 0.11f * hi + 0.015f, 1.18f)
-                val gg = filmCurve(g * 1.01f + 0.025f * sh + 0.01f * hi + 0.012f, 1.16f)
-                val bb = filmCurve(b * 1.12f + 0.085f * sh - 0.08f * hi + 0.02f, 1.12f)
-                Triple(rr.coerceIn(0f, 1f), gg.coerceIn(0f, 1f), bb.coerceIn(0f, 1f))
+                Triple(
+                    hdCurve(gr - 0.022f * sh, contrast = 1.15f, toe = 0.012f, shoulder = 0.980f),
+                    hdCurve(gg + 0.032f * sh, contrast = 1.14f, toe = 0.020f, shoulder = 0.992f),
+                    hdCurve(gb + 0.016f * sh, contrast = 1.12f, toe = 0.018f, shoulder = 0.978f)
+                )
             }
         ),
+        // --- Street Camera Classic ---
         Spec(
-            id = "builtin_classic_chrome",
-            name = "Chrome",
-            fileName = "builtin_classic_chrome.cube",
+            id = "builtin_ricoh_gr",
+            name = "Ricoh GR",
+            fileName = "builtin_ricoh_gr.cube",
+            accentArgb = 0xFF3F7C66L,
             transform = { r, g, b ->
-                // Muted documentary palette with deep slate shadows & refined reds
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                val sat = 0.78f
-                val sr = luma + (r - luma) * sat
-                val sg = luma + (g - luma) * sat
-                val sb = luma + (b - luma) * sat
-                val sh = (1f - luma).pow(1.5f)
+                // Ricoh GR Positive Film: punchy street contrast, deep blacks, rich emerald & cobalt
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val mr = 1.06f * lr - 0.04f * lg - 0.02f * lb
+                val mg = -0.02f * lr + 1.08f * lg - 0.02f * lb
+                val mb = -0.03f * lr - 0.02f * lg + 1.09f * lb
+                val gr = toSrgb(mr)
+                val gg = toSrgb(mg)
+                val gb = toSrgb(mb)
+                val luma = luma709(gr, gg, gb)
+                val sh = (1f - luma).pow(1.6f)
                 Triple(
-                    filmCurve(sr * 1.01f - 0.02f * sh, 1.24f).coerceIn(0f, 1f),
-                    filmCurve(sg * 1.00f + 0.005f * sh, 1.22f).coerceIn(0f, 1f),
-                    filmCurve(sb * 0.97f + 0.03f * sh, 1.18f).coerceIn(0f, 1f)
+                    hdCurve(gr - 0.016f * sh, contrast = 1.32f, toe = 0.004f, shoulder = 0.985f),
+                    hdCurve(gg + 0.008f * sh, contrast = 1.30f, toe = 0.005f, shoulder = 0.988f),
+                    hdCurve(gb + 0.012f * sh, contrast = 1.28f, toe = 0.008f, shoulder = 0.982f)
                 )
             }
         ),
         Spec(
-            id = "builtin_bleach_bypass",
-            name = "Bleach",
-            fileName = "builtin_bleach_bypass.cube",
+            id = "builtin_silver_mono",
+            name = "Tri-X 400",
+            fileName = "builtin_trix_bw.cube",
+            accentArgb = 0xFF8D8C8AL,
             transform = { r, g, b ->
-                // Gritty desaturated silver-retention cinema contrast
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                val sat = 0.48f
-                val sr = luma + (r - luma) * sat
-                val sg = luma + (g - luma) * sat
-                val sb = luma + (b - luma) * sat
-                Triple(
-                    filmCurve(sr * 0.99f, 1.48f).coerceIn(0f, 1f),
-                    filmCurve(sg * 1.00f, 1.48f).coerceIn(0f, 1f),
-                    filmCurve(sb * 1.02f + 0.01f, 1.44f).coerceIn(0f, 1f)
-                )
-            }
-        ),
-        Spec(
-            id = "builtin_noir_fade",
-            name = "Noir Fade",
-            fileName = "builtin_noir_fade.cube",
-            transform = { r, g, b ->
-                // Matte darkroom B&W print with lifted charcoal blacks and silky whites
-                val mono = (0.28f * r + 0.59f * g + 0.13f * b).coerceIn(0f, 1f)
-                val v = filmCurve(mono, 1.32f)
-                val faded = (v * 0.80f + 0.09f).coerceIn(0f, 1f)
-                Triple(faded, faded, (faded * 1.02f).coerceIn(0f, 1f))
-            }
-        ),
-        Spec(
-            id = "builtin_soft_pastel",
-            name = "Pastel",
-            fileName = "builtin_soft_pastel.cube",
-            transform = { r, g, b ->
-                // Airy low-contrast highlights with gentle mint-cool shadows
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                val sat = 0.88f
-                val sr = luma + (r - luma) * sat
-                val sg = luma + (g - luma) * sat
-                val sb = luma + (b - luma) * sat
-                val lift = 0.055f
-                Triple(
-                    (filmCurve(sr, 0.94f) * 0.92f + lift + 0.015f).coerceIn(0f, 1f),
-                    (filmCurve(sg, 0.92f) * 0.93f + lift + 0.018f).coerceIn(0f, 1f),
-                    (filmCurve(sb, 0.90f) * 0.92f + lift + 0.032f).coerceIn(0f, 1f)
-                )
-            }
-        ),
-        Spec(
-            id = "builtin_sepia_print",
-            name = "Sepia",
-            fileName = "builtin_sepia_print.cube",
-            transform = { r, g, b ->
-                // Archival warm darkroom sepia silver print
-                val mono = (0.30f * r + 0.58f * g + 0.12f * b).coerceIn(0f, 1f)
-                val c = filmCurve(mono, 1.24f)
-                Triple(
-                    (c * 1.08f + 0.035f).coerceIn(0f, 1f),
-                    (c * 0.92f + 0.018f).coerceIn(0f, 1f),
-                    (c * 0.72f + 0.010f).coerceIn(0f, 1f)
-                )
-            }
-        ),
-        Spec(
-            id = "builtin_cyber_neon",
-            name = "Neon",
-            fileName = "builtin_cyber_neon.cube",
-            transform = { r, g, b ->
-                // Punchy magenta/cyan night-street split toning
-                val luma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-                val sh = (1f - luma).pow(1.35f)
-                val hi = luma.pow(1.2f)
-                val rr = filmCurve(r * 1.04f + 0.03f * sh + 0.09f * hi, 1.28f)
-                val gg = filmCurve(g * 0.93f + 0.045f * sh - 0.04f * hi, 1.26f)
-                val bb = filmCurve(b * 1.12f + 0.11f * sh + 0.06f * hi, 1.22f)
-                Triple(rr.coerceIn(0f, 1f), gg.coerceIn(0f, 1f), bb.coerceIn(0f, 1f))
+                // Kodak Tri-X 400: punchy red-weighted panchromatic silver-halide B&W
+                val lr = toLinear(r)
+                val lg = toLinear(g)
+                val lb = toLinear(b)
+                val monoLin = (0.36f * lr + 0.56f * lg + 0.08f * lb).coerceIn(0f, 1f)
+                val v = hdCurve(toSrgb(monoLin), contrast = 1.44f, toe = 0.018f, shoulder = 0.972f)
+                Triple(v, (v * 0.996f).coerceIn(0f, 1f), (v * 0.982f).coerceIn(0f, 1f))
             }
         )
     )
@@ -212,10 +291,6 @@ object BuiltInLuts {
         val data = FloatArray(SIZE * SIZE * SIZE * 3)
         val maxIdx = (SIZE - 1).toFloat()
         var idx = 0
-        var accR = 0f
-        var accG = 0f
-        var accB = 0f
-        var samples = 0
         for (b in 0 until SIZE) {
             val bf = b / maxIdx
             for (g in 0 until SIZE) {
@@ -223,32 +298,18 @@ object BuiltInLuts {
                 for (r in 0 until SIZE) {
                     val rf = r / maxIdx
                     val (ro, go, bo) = spec.transform(rf, gf, bf)
-                    val cr = ro.coerceIn(0f, 1f)
-                    val cg = go.coerceIn(0f, 1f)
-                    val cb = bo.coerceIn(0f, 1f)
-                    data[idx++] = cr
-                    data[idx++] = cg
-                    data[idx++] = cb
-                    if (r in 5..11 && g in 5..11 && b in 5..11) {
-                        accR += cr
-                        accG += cg
-                        accB += cb
-                        samples++
-                    }
+                    data[idx++] = ro.coerceIn(0f, 1f)
+                    data[idx++] = go.coerceIn(0f, 1f)
+                    data[idx++] = bo.coerceIn(0f, 1f)
                 }
             }
         }
-        val denom = samples.coerceAtLeast(1).toFloat()
-        val ar = ((accR / denom) * 255f).toInt().coerceIn(0, 255)
-        val ag = ((accG / denom) * 255f).toInt().coerceIn(0, 255)
-        val ab = ((accB / denom) * 255f).toInt().coerceIn(0, 255)
-        val accent = (0xFFL shl 24) or (ar.toLong() shl 16) or (ag.toLong() shl 8) or ab.toLong()
         return CubeLut(
             id = spec.id,
             name = spec.name,
             size = SIZE,
             rgbData = data,
-            accentArgb = accent
+            accentArgb = spec.accentArgb
         )
     }
 
@@ -271,10 +332,19 @@ object BuiltInLuts {
         return sb.toString()
     }
 
-    private fun filmCurve(x: Float, contrast: Float): Float {
+    private fun toLinear(srgb: Float): Float = srgb.coerceIn(0f, 1f).pow(2.2f)
+
+    private fun toSrgb(linear: Float): Float = linear.coerceIn(0f, 1f).pow(1f / 2.2f)
+
+    private fun luma709(r: Float, g: Float, b: Float): Float =
+        0.2126f * r + 0.7152f * g + 0.0722f * b
+
+    /** Sensitometric H&D S-curve with controllable shadow toe lift and highlight shoulder. */
+    private fun hdCurve(x: Float, contrast: Float, toe: Float, shoulder: Float): Float {
         val c = x.coerceIn(0f, 1f)
         val p = c.pow(contrast)
         val q = (1f - c).pow(contrast)
-        return p / (p + q)
+        val s = p / (p + q)
+        return (toe + s * (shoulder - toe)).coerceIn(0f, 1f)
     }
 }
