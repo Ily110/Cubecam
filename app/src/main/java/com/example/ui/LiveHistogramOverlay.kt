@@ -26,10 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -105,7 +104,6 @@ fun LiveHistogramIsolated(
                 translationY = absSin * halfDiffPx
             }
             .pressBounce(interaction, scaleDown = 0.94f)
-            .clip(shape)
             .background(HistFill, shape)
             .border(0.6.dp, HistBorder, shape)
             .testTag("live_histogram")
@@ -195,27 +193,29 @@ fun LiveHistogramIsolated(
                 if (showRgb) {
                     val rgbW = (barW * 0.55f).coerceAtLeast(1.2f)
                     val off = barW * 0.28f
+                    val halfRgb = rgbW * 0.5f
                     for (i in 0 until bins) {
                         val cx = i * stepX + stepX * 0.5f
                         val rh = hist.red[i].coerceIn(0f, 1f) * maxH
                         val gh = hist.green[i].coerceIn(0f, 1f) * maxH
                         val bh = hist.blue[i].coerceIn(0f, 1f) * maxH
                         if (rh > 0.6f) {
-                            drawLine(HistRedBar, Offset(cx - off, h), Offset(cx - off, h - rh), rgbW, StrokeCap.Round)
+                            drawRect(HistRedBar, Offset(cx - off - halfRgb, h - rh), Size(rgbW, rh))
                         }
                         if (gh > 0.6f) {
-                            drawLine(HistGreenBar, Offset(cx, h), Offset(cx, h - gh), rgbW, StrokeCap.Round)
+                            drawRect(HistGreenBar, Offset(cx - halfRgb, h - gh), Size(rgbW, gh))
                         }
                         if (bh > 0.6f) {
-                            drawLine(HistBlueBar, Offset(cx + off, h), Offset(cx + off, h - bh), rgbW, StrokeCap.Round)
+                            drawRect(HistBlueBar, Offset(cx + off - halfRgb, h - bh), Size(rgbW, bh))
                         }
                     }
                 } else {
+                    val halfW = barW * 0.5f
                     for (i in 0 until bins) {
                         val cx = i * stepX + stepX * 0.5f
                         val bh = hist.luma[i].coerceIn(0f, 1f) * maxH
                         if (bh > 0.6f) {
-                            drawLine(HistLumaBar, Offset(cx, h), Offset(cx, h - bh), barW, StrokeCap.Round)
+                            drawRect(HistLumaBar, Offset(cx - halfW, h - bh), Size(barW, bh))
                         }
                     }
                 }

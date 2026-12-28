@@ -22,6 +22,7 @@ class EglCore {
         private set
     var isEs3: Boolean = false
         private set
+    private var currentSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
     init {
         eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -120,10 +121,14 @@ class EglCore {
     }
 
     fun makeCurrent(surface: EGLSurface) {
-        EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)
+        if (currentSurface == surface) return
+        if (EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)) {
+            currentSurface = surface
+        }
     }
 
     fun makeNothingCurrent() {
+        currentSurface = EGL14.EGL_NO_SURFACE
         EGL14.eglMakeCurrent(
             eglDisplay,
             EGL14.EGL_NO_SURFACE,
@@ -142,6 +147,7 @@ class EglCore {
 
     fun releaseSurface(surface: EGLSurface?) {
         if (surface != null && surface != EGL14.EGL_NO_SURFACE) {
+            if (currentSurface == surface) currentSurface = EGL14.EGL_NO_SURFACE
             EGL14.eglDestroySurface(eglDisplay, surface)
         }
     }

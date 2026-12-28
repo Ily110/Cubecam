@@ -29,9 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -169,7 +169,7 @@ fun LiveLutDrawer(
                     .padding(horizontal = 12.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Block,
+                    painter = painterResource(R.drawable.ic_block),
                     contentDescription = null,
                     tint = noneIconColor,
                     modifier = Modifier.size(14.dp)

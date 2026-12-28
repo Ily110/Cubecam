@@ -33,11 +33,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cameraswitch
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -135,7 +133,7 @@ fun TopControlCluster(
                     )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.SentimentSatisfiedAlt,
+                    painter = painterResource(R.drawable.ic_lut_smiley),
                     contentDescription = stringResource(R.string.cd_open_lut_drawer),
                     tint = lutIconTint,
                     modifier = Modifier
@@ -198,7 +196,7 @@ fun TopControlCluster(
                             )
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Cameraswitch,
+                            painter = painterResource(R.drawable.ic_camera_switch),
                             contentDescription = stringResource(R.string.cd_switch_camera),
                             tint = TextPrimary,
                             modifier = Modifier
@@ -600,7 +598,7 @@ fun GalleryPreviewButton(
             )
         } else {
             Icon(
-                imageVector = Icons.Rounded.PhotoLibrary,
+                painter = painterResource(R.drawable.ic_photo_library),
                 contentDescription = stringResource(R.string.cd_gallery_preview),
                 tint = TextSecondary,
                 modifier = Modifier

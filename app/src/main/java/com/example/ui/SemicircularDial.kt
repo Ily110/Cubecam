@@ -256,7 +256,7 @@ fun HemisphereArcDial(
                     start = Offset(cx + outerR * cosA, cy + outerR * sinA),
                     end = Offset(cx + innerR * cosA, cy + innerR * sinA),
                     strokeWidth = strokeW,
-                    cap = StrokeCap.Round
+                    cap = StrokeCap.Butt
                 )
             }
 

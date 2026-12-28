@@ -43,6 +43,8 @@ class ShutterSoundPlayer(context: Context) {
     @Volatile private var recStartId = 0
     @Volatile private var recStopId = 0
     @Volatile private var lastTickMs = 0L
+    @Volatile private var warmedUp = false
+    private val sampleRate: Int = resolveNativeSampleRate(audioManager)
     private var receiverRegistered = false
 
     private val ringerReceiver = object : BroadcastReceiver() {
@@ -92,23 +94,30 @@ class ShutterSoundPlayer(context: Context) {
             .setMaxStreams(4)
             .setAudioAttributes(attrs)
             .build()
+        pool.setOnLoadCompleteListener { sp, sampleId, status ->
+            // Silently wake AudioFlinger FastMixer once so the very first shutter tap has zero latency
+            if (status == 0 && !warmedUp && sampleId == toggleClickId) {
+                warmedUp = true
+                runCatching { sp.play(sampleId, 0f, 0f, 0, 0, 1.0f) }
+            }
+        }
         soundPool = pool
 
-        val dir = File(appContext.cacheDir, "cubecam_sfx_22k").apply { mkdirs() }
-        shutterId = loadWav(pool, dir, "shutter_v3.wav") { synthesizeMechanicalShutter() }
-        focusId = loadWav(pool, dir, "af_lock_v3.wav") { synthesizeFocusLockChirp() }
-        dialTickId = loadWav(pool, dir, "dial_tick_v3.wav") { synthesizeDialDetentTick() }
-        toggleClickId = loadWav(pool, dir, "toggle_click_v3.wav") { synthesizeToggleClick() }
-        timerTickId = loadWav(pool, dir, "timer_tick_v3.wav") { synthesizeTimerPip(1240.0, 0.045) }
-        timerFinalId = loadWav(pool, dir, "timer_final_v3.wav") { synthesizeTimerPip(1780.0, 0.070) }
-        recStartId = loadWav(pool, dir, "rec_start_v3.wav") { synthesizeRecordChime(ascending = true) }
-        recStopId = loadWav(pool, dir, "rec_stop_v3.wav") { synthesizeRecordChime(ascending = false) }
+        val dir = File(appContext.cacheDir, "cubecam_sfx_${sampleRate}").apply { mkdirs() }
+        toggleClickId = loadWav(pool, dir, "toggle_click_v4.wav") { synthesizeToggleClick(sampleRate) }
+        shutterId = loadWav(pool, dir, "shutter_v4.wav") { synthesizeMechanicalShutter(sampleRate) }
+        focusId = loadWav(pool, dir, "af_lock_v4.wav") { synthesizeFocusLockChirp(sampleRate) }
+        dialTickId = loadWav(pool, dir, "dial_tick_v4.wav") { synthesizeDialDetentTick(sampleRate) }
+        timerTickId = loadWav(pool, dir, "timer_tick_v4.wav") { synthesizeTimerPip(sampleRate, 1240.0, 0.045) }
+        timerFinalId = loadWav(pool, dir, "timer_final_v4.wav") { synthesizeTimerPip(sampleRate, 1780.0, 0.070) }
+        recStartId = loadWav(pool, dir, "rec_start_v4.wav") { synthesizeRecordChime(sampleRate, ascending = true) }
+        recStopId = loadWav(pool, dir, "rec_stop_v4.wav") { synthesizeRecordChime(sampleRate, ascending = false) }
     }
 
     private fun loadWav(pool: SoundPool, dir: File, name: String, generator: () -> ShortArray): Int {
         val file = File(dir, name)
         if (!file.exists() || file.length() < 44L) {
-            writeWav(file, SAMPLE_RATE, generator())
+            writeWav(file, sampleRate, generator())
         }
         return pool.load(file.absolutePath, 1)
     }
@@ -178,18 +187,22 @@ class ShutterSoundPlayer(context: Context) {
     }
 
     companion object {
-        // 22.05kHz mono: half the decode/mix size, crisp on phone speakers, instant load
-        private const val SAMPLE_RATE = 22050
+        private fun resolveNativeSampleRate(am: AudioManager?): Int {
+            val raw = runCatching {
+                am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+            }.getOrNull()
+            return if (raw != null && raw in 16000..96000) raw else 48000
+        }
 
-        private fun synthesizeMechanicalShutter(): ShortArray {
-            val totalSamples = (SAMPLE_RATE * 0.14).toInt()
+        private fun synthesizeMechanicalShutter(sampleRate: Int): ShortArray {
+            val totalSamples = (sampleRate * 0.13).toInt()
             val out = ShortArray(totalSamples)
             val rng = Random(42)
             var lp1 = 0.0
             var lp2 = 0.0
 
             for (i in 0 until totalSamples) {
-                val t = i.toDouble() / SAMPLE_RATE
+                val t = i.toDouble() / sampleRate
                 val white = rng.nextDouble() * 2.0 - 1.0
                 lp1 += 0.48 * (white - lp1)
                 lp2 += 0.12 * (lp1 - lp2)
@@ -223,30 +236,30 @@ class ShutterSoundPlayer(context: Context) {
             return out
         }
 
-        private fun synthesizeFocusLockChirp(): ShortArray {
-            val totalSamples = (SAMPLE_RATE * 0.12).toInt()
+        private fun synthesizeFocusLockChirp(sampleRate: Int): ShortArray {
+            val totalSamples = (sampleRate * 0.11).toInt()
             val out = ShortArray(totalSamples)
             for (i in 0 until totalSamples) {
-                val t = i.toDouble() / SAMPLE_RATE
+                val t = i.toDouble() / sampleRate
                 var s = 0.0
-                if (t in 0.0..0.042) {
-                    s += sin(2.0 * PI * 2093.0 * t) * toneEnvelope(t, 0.042, 0.004, 0.012)
+                if (t in 0.0..0.040) {
+                    s += sin(2.0 * PI * 2093.0 * t) * toneEnvelope(t, 0.040, 0.004, 0.012)
                 }
-                val t2 = t - 0.060
-                if (t2 in 0.0..0.050) {
-                    s += sin(2.0 * PI * 2637.0 * t2) * toneEnvelope(t2, 0.050, 0.004, 0.015)
+                val t2 = t - 0.056
+                if (t2 in 0.0..0.048) {
+                    s += sin(2.0 * PI * 2637.0 * t2) * toneEnvelope(t2, 0.048, 0.004, 0.015)
                 }
                 out[i] = ((s * 0.55).coerceIn(-0.98, 0.98) * 32767.0).toInt().toShort()
             }
             return out
         }
 
-        private fun synthesizeDialDetentTick(): ShortArray {
-            val totalSamples = (SAMPLE_RATE * 0.014).toInt()
+        private fun synthesizeDialDetentTick(sampleRate: Int): ShortArray {
+            val totalSamples = (sampleRate * 0.012).toInt()
             val out = ShortArray(totalSamples)
             val rng = Random(13)
             for (i in 0 until totalSamples) {
-                val t = i.toDouble() / SAMPLE_RATE
+                val t = i.toDouble() / sampleRate
                 val noise = (rng.nextDouble() * 2.0 - 1.0) * 0.35 * exp(-t / 0.0014)
                 val body = sin(2.0 * PI * 2900.0 * t) * 0.42 * exp(-t / 0.0018) +
                     sin(2.0 * PI * 940.0 * t) * 0.36 * exp(-t / 0.0028)
@@ -255,12 +268,12 @@ class ShutterSoundPlayer(context: Context) {
             return out
         }
 
-        private fun synthesizeToggleClick(): ShortArray {
-            val totalSamples = (SAMPLE_RATE * 0.020).toInt()
+        private fun synthesizeToggleClick(sampleRate: Int): ShortArray {
+            val totalSamples = (sampleRate * 0.018).toInt()
             val out = ShortArray(totalSamples)
             val rng = Random(7)
             for (i in 0 until totalSamples) {
-                val t = i.toDouble() / SAMPLE_RATE
+                val t = i.toDouble() / sampleRate
                 val noise = (rng.nextDouble() * 2.0 - 1.0) * 0.25 * exp(-t / 0.002)
                 val ping = sin(2.0 * PI * 1650.0 * t) * 0.40 * exp(-t / 0.0045) +
                     sin(2.0 * PI * 520.0 * t) * 0.30 * exp(-t / 0.006)
@@ -269,11 +282,11 @@ class ShutterSoundPlayer(context: Context) {
             return out
         }
 
-        private fun synthesizeTimerPip(freqHz: Double, durSec: Double): ShortArray {
-            val totalSamples = (SAMPLE_RATE * durSec).toInt()
+        private fun synthesizeTimerPip(sampleRate: Int, freqHz: Double, durSec: Double): ShortArray {
+            val totalSamples = (sampleRate * durSec).toInt()
             val out = ShortArray(totalSamples)
             for (i in 0 until totalSamples) {
-                val t = i.toDouble() / SAMPLE_RATE
+                val t = i.toDouble() / sampleRate
                 val env = toneEnvelope(t, durSec, 0.003, durSec * 0.38)
                 val s = (sin(2.0 * PI * freqHz * t) + 0.14 * sin(2.0 * PI * freqHz * 2.0 * t)) * env * 0.62
                 out[i] = (s.coerceIn(-0.95, 0.95) * 32767.0).toInt().toShort()
@@ -281,20 +294,20 @@ class ShutterSoundPlayer(context: Context) {
             return out
         }
 
-        private fun synthesizeRecordChime(ascending: Boolean): ShortArray {
-            val totalSamples = (SAMPLE_RATE * 0.155).toInt()
+        private fun synthesizeRecordChime(sampleRate: Int, ascending: Boolean): ShortArray {
+            val totalSamples = (sampleRate * 0.145).toInt()
             val out = ShortArray(totalSamples)
             val f1 = if (ascending) 660.0 else 990.0
             val f2 = if (ascending) 990.0 else 587.3
             for (i in 0 until totalSamples) {
-                val t = i.toDouble() / SAMPLE_RATE
+                val t = i.toDouble() / sampleRate
                 var s = 0.0
-                if (t in 0.0..0.062) {
-                    s += sin(2.0 * PI * f1 * t) * toneEnvelope(t, 0.062, 0.005, 0.020)
+                if (t in 0.0..0.058) {
+                    s += sin(2.0 * PI * f1 * t) * toneEnvelope(t, 0.058, 0.005, 0.020)
                 }
-                val t2 = t - 0.066
-                if (t2 in 0.0..0.084) {
-                    s += sin(2.0 * PI * f2 * t2) * toneEnvelope(t2, 0.084, 0.005, 0.036)
+                val t2 = t - 0.062
+                if (t2 in 0.0..0.078) {
+                    s += sin(2.0 * PI * f2 * t2) * toneEnvelope(t2, 0.078, 0.005, 0.032)
                 }
                 out[i] = ((s * 0.56).coerceIn(-0.95, 0.95) * 32767.0).toInt().toShort()
             }

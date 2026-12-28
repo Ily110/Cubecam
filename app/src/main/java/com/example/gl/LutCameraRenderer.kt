@@ -120,6 +120,12 @@ class LutCameraRenderer(
     private var lastHistTimeMs = 0L
     @Volatile var histogramEnabled: Boolean = true
     @Volatile var pauseHistogram: Boolean = false
+    @Volatile private var histPauseUntilMs: Long = 0L
+
+    fun pauseHistogramFor(durationMs: Long) {
+        val target = SystemClock.uptimeMillis() + durationMs
+        if (target > histPauseUntilMs) histPauseUntilMs = target
+    }
 
     // Real-time OIS-style MotionStabilizer attached by ViewModel
     @Volatile var motionStabilizer: MotionStabilizer? = null
@@ -513,10 +519,10 @@ class LutCameraRenderer(
                 processPendingCapture()
             }
 
-            // 4. Zero-flush FBO + non-blocking GLsync histogram (skipped completely while recording!)
+            // 4. Zero-flush FBO + non-blocking GLsync histogram (paused during recording & touch interactions!)
             if (histogramEnabled && !pauseHistogram && !isRecording && histFboId != 0) {
                 val nowMs = SystemClock.uptimeMillis()
-                if (nowMs - lastHistTimeMs >= 380L) {
+                if (nowMs >= histPauseUntilMs && nowMs - lastHistTimeMs >= 500L) {
                     lastHistTimeMs = nowMs
                     sampleHistogram()
                 }
@@ -528,56 +534,61 @@ class LutCameraRenderer(
 
     private fun sampleHistogram() {
         if (released.get() || histFboId == 0) return
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, histFboId)
-        computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false, applyEis = false)
-        drawQuad(HIST_W, HIST_H, histMvpMatrix, applyXpanMask = false)
 
         if (histUsesPbo) {
             val writeIdx = histPboIndex
             val readIdx = 1 - histPboIndex
             val byteCount = HIST_W * HIST_H * 4
 
-            // Non-blocking GPU -> PBO pack for current frame inside existing EGL context
+            // Harvest PREVIOUS PBO first ONLY if its GLsync fence is already signaled (timeout = 0L)
+            val readFence = histFences[readIdx]
+            if (histPboPrimed && readFence != 0L) {
+                val waitRes = GLES30.glClientWaitSync(readFence, 0, 0L)
+                if (waitRes != GLES30.GL_ALREADY_SIGNALED && waitRes != GLES30.GL_CONDITION_SATISFIED) {
+                    // GPU still busy with previous sample; skip this cycle to stay strictly zero-stall!
+                    return
+                }
+                GLES30.glDeleteSync(readFence)
+                histFences[readIdx] = 0L
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, histPbos[readIdx])
+                val mapped = GLES30.glMapBufferRange(
+                    GLES30.GL_PIXEL_PACK_BUFFER,
+                    0,
+                    byteCount,
+                    GLES30.GL_MAP_READ_BIT
+                ) as? ByteBuffer
+                if (mapped != null) {
+                    mapped.position(0)
+                    parseHistogramBuffer(mapped)
+                    GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+                }
+                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            }
+
+            // Render tiny 24x14 FBO and queue async GPU -> PBO pack
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, histFboId)
+            computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false, applyEis = false)
+            drawQuad(HIST_W, HIST_H, histMvpMatrix, applyXpanMask = false)
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, histPbos[writeIdx])
             GLES30.glReadPixels(0, 0, HIST_W, HIST_H, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0)
             if (histFences[writeIdx] != 0L) {
                 GLES30.glDeleteSync(histFences[writeIdx])
             }
             histFences[writeIdx] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
-
-            // Read PREVIOUS frame's PBO ONLY if its GLsync fence is already signaled (timeout = 0L)
-            val readFence = histFences[readIdx]
-            if (histPboPrimed && readFence != 0L) {
-                val waitRes = GLES30.glClientWaitSync(readFence, 0, 0L)
-                if (waitRes == GLES30.GL_ALREADY_SIGNALED || waitRes == GLES30.GL_CONDITION_SATISFIED) {
-                    GLES30.glDeleteSync(readFence)
-                    histFences[readIdx] = 0L
-                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, histPbos[readIdx])
-                    val mapped = GLES30.glMapBufferRange(
-                        GLES30.GL_PIXEL_PACK_BUFFER,
-                        0,
-                        byteCount,
-                        GLES30.GL_MAP_READ_BIT
-                    ) as? ByteBuffer
-                    if (mapped != null) {
-                        mapped.position(0)
-                        parseHistogramBuffer(mapped)
-                        GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
-                    }
-                }
-            } else {
-                histPboPrimed = true
-            }
-            // CRITICAL: Always unbind PBO & FBO so still captures and next frame work cleanly
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            histPboPrimed = true
             histPboIndex = readIdx
         } else {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, histFboId)
+            computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false, applyEis = false)
+            drawQuad(HIST_W, HIST_H, histMvpMatrix, applyXpanMask = false)
             histBuf.position(0)
             GLES20.glReadPixels(0, 0, HIST_W, HIST_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, histBuf)
             histBuf.position(0)
             parseHistogramBuffer(histBuf)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
         }
-        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     private fun parseHistogramBuffer(buf: ByteBuffer) {

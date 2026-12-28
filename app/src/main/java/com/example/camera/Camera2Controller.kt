@@ -95,6 +95,8 @@ class Camera2Controller(
     @Volatile private var lastAutoIso: Int = 200
     @Volatile private var lastAutoExposureNs: Long = 16_666_666L
     @Volatile private var eisEnabled: Boolean = true
+    /** Only enable HAL multi-frame EIS when our real-time GL MotionStabilizer has no sensor. */
+    @Volatile var useHalEis: Boolean = false
     @Volatile private var aeLocked: Boolean = false
     @Volatile private var afLocked: Boolean = false
     @Volatile private var isOpeningOrOpen: Boolean = false
@@ -377,7 +379,7 @@ class Camera2Controller(
                 } ?: run { actualFps = 30 }
                 set(
                     CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                    if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                    if (eisEnabled && eisSupported && useHalEis) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                     else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                 )
                 applyZoomToBuilder(this, currentZoomRatio)
@@ -598,7 +600,7 @@ class Camera2Controller(
         camHandler.post {
             val session = captureSession ?: return@post
             val builder = requestBuilder ?: return@post
-            val mode = if (enabled && eisSupported) {
+            val mode = if (enabled && eisSupported && useHalEis) {
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
             } else {
                 CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
@@ -686,7 +688,7 @@ class Camera2Controller(
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
                     set(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                        if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        if (eisEnabled && eisSupported && useHalEis) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)
@@ -731,7 +733,7 @@ class Camera2Controller(
                     set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
                     set(
                         CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                        if (eisEnabled && eisSupported) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        if (eisEnabled && eisSupported && useHalEis) CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
                         else CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF
                     )
                     applyZoomToBuilder(this, currentZoomRatio)

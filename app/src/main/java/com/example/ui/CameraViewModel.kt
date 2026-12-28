@@ -175,6 +175,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         glRenderer.motionStabilizer = motionStabilizer
+        cameraController.useHalEis = !motionStabilizer.hasMotionSensor
         glRenderer.start()
         cameraController.start()
 
@@ -373,6 +374,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // --- Hardware Zoom Actions ---
 
     fun setZoomRatio(targetZoom: Float) {
+        glRenderer.pauseHistogramFor(700L)
         val minZ = _uiState.value.minZoomRatio
         val maxZ = _uiState.value.maxZoomRatio
         val clamped = targetZoom.coerceIn(minZ, maxZ)
@@ -395,6 +397,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // --- Manual Tap-to-Open Hemisphere Dial Actions ---
 
     fun toggleDial(type: ManualDialType) {
+        glRenderer.pauseHistogramFor(500L)
         _uiState.update { cur ->
             val next = if (cur.activeDial == type) null else type
             cur.copy(activeDial = next, isLutDrawerOpen = false)
@@ -517,11 +520,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setCaptureMode(mode: CaptureMode) {
         if (_uiState.value.isRecording || _uiState.value.captureMode == mode) return
+        glRenderer.pauseHistogramFor(600L)
         soundPlayer.playToggleClick()
         _uiState.update { it.copy(captureMode = mode) }
     }
 
     fun onShutterTap() {
+        glRenderer.pauseHistogramFor(800L)
         val state = _uiState.value
         if (state.countdownSec > 0) {
             selfTimerJob?.cancel()
@@ -766,10 +771,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // --- Live LUT Drawer Actions ---
 
     fun toggleLutDrawer() {
+        glRenderer.pauseHistogramFor(500L)
         _uiState.update { it.copy(isLutDrawerOpen = !it.isLutDrawerOpen, isSettingsOpen = false) }
     }
 
     fun selectNoneLut() {
+        glRenderer.pauseHistogramFor(500L)
         lastAppliedLutId = null
         glRenderer.setLut(null)
         viewModelScope.launch { settingsRepo.setActiveLutId(null) }
@@ -899,6 +906,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleEis() {
+        glRenderer.pauseHistogramFor(600L)
         val next = !_uiState.value.settings.eisEnabled
         glRenderer.eisEnabled = next
         if (next && isResumed) {
