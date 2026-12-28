@@ -22,6 +22,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -68,7 +69,6 @@ fun SettingsBottomSheet(
     onBitrateSelected: (Int) -> Unit,
     onPreviewResSelected: (PreviewResolution) -> Unit,
     onGuideSelected: (CompositionGuide) -> Unit,
-    onXpanStampToggled: (Boolean) -> Unit,
     onLevelGaugeToggled: (Boolean) -> Unit,
     onSelfTimerSelected: (SelfTimerOption) -> Unit,
     onMirrorFrontToggled: (Boolean) -> Unit,
@@ -196,19 +196,6 @@ fun SettingsBottomSheet(
 
             SettingDivider()
 
-            // XPan Date-Back Stamp
-            SettingRowLabel(stringResource(R.string.settings_xpan_stamp))
-            Spacer(modifier = Modifier.height(8.dp))
-            SegmentedOptionRow(
-                options = listOf(true, false),
-                selected = settings.xpanStampEnabled,
-                labelOf = { if (it) stringResource(R.string.option_on) else stringResource(R.string.option_off) },
-                tagPrefix = "setting_xpan_stamp_",
-                onSelect = onXpanStampToggled
-            )
-
-            SettingDivider()
-
             // Horizon Level Gauge
             SettingRowLabel(stringResource(R.string.settings_level_gauge))
             Spacer(modifier = Modifier.height(8.dp))
@@ -298,30 +285,46 @@ private fun <T> SegmentedOptionRow(
     ) {
         options.forEach { option ->
             val isSelected = option == selected
+            val interaction = androidx.compose.runtime.remember(option) {
+                androidx.compose.foundation.interaction.MutableInteractionSource()
+            }
+            val fillColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (isSelected) OpticalAmber else Color(0x9E0E0E10),
+                animationSpec = androidx.compose.animation.core.tween(160),
+                label = "seg_fill"
+            )
+            val borderColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (isSelected) OpticalAmber else Color(0x33FFFFFF),
+                animationSpec = androidx.compose.animation.core.tween(160),
+                label = "seg_border"
+            )
+            val textColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (isSelected) PureBlack else TextPrimary,
+                animationSpec = androidx.compose.animation.core.tween(160),
+                label = "seg_text"
+            )
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .then(
-                        if (isSelected) {
-                            Modifier.frostedGlass(
-                                shape = RoundedCornerShape(12.dp),
-                                fillColor = OpticalAmber,
-                                borderColor = OpticalAmber
-                            )
-                        } else {
-                            Modifier.frostedGlass(shape = RoundedCornerShape(12.dp))
-                        }
+                    .pressBounce(interaction, scaleDown = 0.94f)
+                    .frostedGlass(
+                        shape = RoundedCornerShape(12.dp),
+                        fillColor = fillColor,
+                        borderColor = borderColor
                     )
                     .testTag("$tagPrefix$option")
-                    .clickable { onSelect(option) }
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null
+                    ) { onSelect(option) }
                     .padding(horizontal = 8.dp)
             ) {
                 Text(
                     text = labelOf(option),
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (isSelected) PureBlack else TextPrimary,
+                    color = textColor,
                     textAlign = TextAlign.Center,
                     maxLines = 1
                 )

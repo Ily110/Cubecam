@@ -1,14 +1,22 @@
 package com.example.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.OpticalAmber
@@ -47,6 +55,37 @@ fun Modifier.frostedGlassElevated(
     .clip(shape)
     .background(color = fillColor, shape = shape)
     .border(width = 0.75.dp, color = Color(0x3DFFFFFF), shape = shape)
+
+/**
+ * Tactile GPU-composited spring press feedback (scaleX/scaleY read inside graphicsLayer,
+ * ZERO layout pass, ZERO offscreen buffers).
+ */
+fun Modifier.pressBounce(
+    interactionSource: InteractionSource,
+    scaleDown: Float = 0.91f
+): Modifier = composed {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) scaleDown else 1f,
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 900f),
+        label = "press_bounce_scale"
+    )
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/** Shared helper for snapping rotation animations cleanly across optical controls. */
+@Composable
+fun rememberSmoothIconRotation(targetDegrees: Float): Float {
+    val animated by animateFloatAsState(
+        targetValue = targetDegrees,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "optical_icon_rot"
+    )
+    return animated
+}
 
 /** Helper for custom rounded inner rim strokes inside Canvas widgets. */
 fun androidx.compose.ui.graphics.drawscope.DrawScope.drawGlassRim(

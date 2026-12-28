@@ -1,22 +1,37 @@
 package com.example.ui
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,11 +43,12 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,11 +63,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.WhiteBalancePreset
@@ -69,8 +87,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Clean, zero-lag top control cluster: Smiley (Live LUT Drawer), Settings gear, Flip camera,
- * plus crisp hardware AE / REC status pills.
+ * Clean, zero-lag top control cluster with silky GPU-backed animations:
+ * - Press bounce on Smiley (Live LUT Drawer), Settings gear, and Flip camera.
+ * - Animated AE Lock and breathing crimson REC timer badges.
  */
 @Composable
 fun TopControlCluster(
@@ -85,46 +104,64 @@ fun TopControlCluster(
     onSwitchCameraClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val animatedRot by animateFloatAsState(
-        targetValue = iconRotationDeg,
-        animationSpec = tween(durationMillis = 160),
-        label = "top_icon_rot"
+    val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
+    val lutActive = isLutDrawerOpen || hasActiveLut
+    val lutIconTint by animateColorAsState(
+        targetValue = if (lutActive) OpticalAmber else TextPrimary,
+        animationSpec = tween(160),
+        label = "lut_icon_tint"
     )
+
+    val smileyInteraction = remember { MutableInteractionSource() }
+    val settingsInteraction = remember { MutableInteractionSource() }
+    val switchInteraction = remember { MutableInteractionSource() }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier
     ) {
-        IconButton(
-            onClick = onSmileyClick,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(48.dp)
+                .pressBounce(smileyInteraction, scaleDown = 0.88f)
                 .then(
-                    if (isLutDrawerOpen || hasActiveLut) {
+                    if (lutActive) {
                         Modifier.frostedGlassActive(shape = CircleShape, accentBorder = OpticalAmber)
                     } else {
                         Modifier.frostedGlass(shape = CircleShape)
                     }
                 )
                 .testTag("smiley_lut_button")
+                .clickable(
+                    interactionSource = smileyInteraction,
+                    indication = null,
+                    onClick = onSmileyClick
+                )
         ) {
             Icon(
                 imageVector = Icons.Rounded.SentimentSatisfiedAlt,
                 contentDescription = stringResource(R.string.cd_open_lut_drawer),
-                tint = if (isLutDrawerOpen || hasActiveLut) OpticalAmber else TextPrimary,
+                tint = lutIconTint,
                 modifier = Modifier
                     .size(21.dp)
                     .graphicsLayer { rotationZ = animatedRot }
             )
         }
 
-        IconButton(
-            onClick = onSettingsClick,
+        Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .size(48.dp)
+                .pressBounce(settingsInteraction, scaleDown = 0.88f)
                 .frostedGlass(shape = CircleShape)
                 .testTag("settings_gear_button")
+                .clickable(
+                    interactionSource = settingsInteraction,
+                    indication = null,
+                    onClick = onSettingsClick
+                )
         ) {
             Icon(
                 imageVector = Icons.Rounded.Settings,
@@ -136,13 +173,23 @@ fun TopControlCluster(
             )
         }
 
-        if (!isRecording) {
-            IconButton(
-                onClick = onSwitchCameraClick,
+        AnimatedVisibility(
+            visible = !isRecording,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120))
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(48.dp)
+                    .pressBounce(switchInteraction, scaleDown = 0.88f)
                     .frostedGlass(shape = CircleShape)
                     .testTag("switch_camera_button")
+                    .clickable(
+                        interactionSource = switchInteraction,
+                        indication = null,
+                        onClick = onSwitchCameraClick
+                    )
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Cameraswitch,
@@ -155,7 +202,11 @@ fun TopControlCluster(
             }
         }
 
-        if (aeLocked && !isRecording) {
+        AnimatedVisibility(
+            visible = aeLocked && !isRecording,
+            enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.86f, animationSpec = tween(160)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.9f, animationSpec = tween(120))
+        ) {
             Box(
                 modifier = Modifier
                     .frostedGlass(shape = RoundedCornerShape(50))
@@ -170,9 +221,23 @@ fun TopControlCluster(
             }
         }
 
-        if (isRecording) {
+        AnimatedVisibility(
+            visible = isRecording,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.86f, animationSpec = tween(160)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.9f, animationSpec = tween(120))
+        ) {
             val mins = recordingElapsedSec / 60L
             val secs = recordingElapsedSec % 60L
+            val infiniteTransition = rememberInfiniteTransition(label = "rec_dot_pulse")
+            val dotAlpha by infiniteTransition.animateFloat(
+                initialValue = 1f,
+                targetValue = 0.3f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "rec_dot_alpha"
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -187,6 +252,7 @@ fun TopControlCluster(
                 Box(
                     modifier = Modifier
                         .size(7.dp)
+                        .graphicsLayer { alpha = dotAlpha }
                         .background(RecordCrimson, CircleShape)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -200,7 +266,7 @@ fun TopControlCluster(
     }
 }
 
-/** Crisp circular hardware zoom button ("1×" / "2×" / "3×"). */
+/** Crisp circular hardware zoom button ("1×" / "2×" / "3×") with pop bounce on cycle. */
 @Composable
 fun ZoomCircleButton(
     zoomRatio: Float,
@@ -209,33 +275,52 @@ fun ZoomCircleButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val animatedRot by animateFloatAsState(
-        targetValue = iconRotationDeg,
-        animationSpec = tween(durationMillis = 160),
-        label = "zoom_rot"
-    )
+    val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
+    val interactionSource = remember { MutableInteractionSource() }
+    val popScale = remember { Animatable(1f) }
+    val isZoomed = zoomRatio > 1.05f
     val label = if (abs(zoomRatio - zoomRatio.roundToInt()) < 0.05f) {
         "${zoomRatio.roundToInt()}×"
     } else {
         String.format(Locale.US, "%.1f×", zoomRatio)
     }
-    val isZoomed = zoomRatio > 1.05f
+
+    LaunchedEffect(label) {
+        popScale.snapTo(1.16f)
+        popScale.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 620f))
+    }
+
+    val textColor by animateColorAsState(
+        targetValue = if (isZoomed) OpticalAmber else TextPrimary,
+        animationSpec = tween(160),
+        label = "zoom_text_color"
+    )
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(48.dp)
+            .pressBounce(interactionSource, scaleDown = 0.88f)
+            .graphicsLayer {
+                scaleX = popScale.value
+                scaleY = popScale.value
+            }
             .then(
                 if (isZoomed) Modifier.frostedGlassActive(shape = CircleShape, accentBorder = OpticalAmber)
                 else Modifier.frostedGlass(shape = CircleShape)
             )
             .testTag("zoom_cycle_button")
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (isZoomed) OpticalAmber else TextPrimary,
+            color = textColor,
             modifier = Modifier.graphicsLayer { rotationZ = animatedRot }
         )
     }
@@ -256,11 +341,7 @@ fun ManualButtonsStrip(
     onToggleDial: (ManualDialType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val animatedRot by animateFloatAsState(
-        targetValue = iconRotationDeg,
-        animationSpec = tween(durationMillis = 160),
-        label = "manual_rot"
-    )
+    val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
 
     val evLabel = formatEvLabel(evStops)
     val wbLabel = when (wbPreset) {
@@ -330,9 +411,9 @@ fun ManualButtonsStrip(
 }
 
 /**
- * Tactile hardware dual-purpose shutter button:
- * - Tap in Photo mode: instant LUT-graded JPEG still photo + shutter click + 80ms blink.
- * - Hold (or tap in Video mode): records 1080p 30fps MP4 (or native 65:24 XPan!).
+ * Tactile hardware dual-purpose shutter button with crisp detent spring,
+ * smooth white↔crimson color morph, circle↔rounded-square record morph,
+ * and subtle GPU breathing ring pulse while recording.
  */
 @Composable
 fun DualPurposeShutterButton(
@@ -348,9 +429,33 @@ fun DualPurposeShutterButton(
     var isPressed by remember { mutableStateOf(false) }
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.91f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 750f),
+        targetValue = if (isPressed) 0.89f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 820f),
         label = "shutter_scale"
+    )
+    val innerColor by animateColorAsState(
+        targetValue = when {
+            isRecording -> RecordCrimson
+            captureMode == CaptureMode.VIDEO -> RecordCrimson
+            else -> ShutterWhite
+        },
+        animationSpec = tween(durationMillis = 190),
+        label = "shutter_inner_color"
+    )
+    val ringColor by animateColorAsState(
+        targetValue = if (isRecording) RecordCrimson.copy(alpha = 0.85f) else ShutterWhite,
+        animationSpec = tween(durationMillis = 190),
+        label = "shutter_ring_color"
+    )
+    val innerScale by animateFloatAsState(
+        targetValue = if (isRecording) 0.52f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+        label = "shutter_inner_scale"
+    )
+    val innerCorner by animateFloatAsState(
+        targetValue = if (isRecording) 14f else 29f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+        label = "shutter_inner_corner"
     )
 
     val currentOnTap by rememberUpdatedState(onTap)
@@ -359,12 +464,6 @@ fun DualPurposeShutterButton(
     val currentRecording by rememberUpdatedState(isRecording)
     val desc = if (isRecording) stringResource(R.string.cd_shutter_stop)
     else stringResource(R.string.cd_shutter_photo)
-
-    val innerColor = when {
-        isRecording -> RecordCrimson
-        captureMode == CaptureMode.VIDEO -> RecordCrimson
-        else -> ShutterWhite
-    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -375,7 +474,7 @@ fun DualPurposeShutterButton(
                 scaleY = scale
             }
             .background(Color(0x660A0A0C), CircleShape)
-            .border(3.dp, ShutterWhite, CircleShape)
+            .border(3.dp, ringColor, CircleShape)
             .testTag("shutter_button")
             .semantics { contentDescription = desc }
             .pointerInput(Unit) {
@@ -411,25 +510,52 @@ fun DualPurposeShutterButton(
                 }
             }
     ) {
-        val innerSize by animateFloatAsState(
-            targetValue = if (isRecording) 30f else 58f,
-            animationSpec = tween(durationMillis = 150),
-            label = "shutter_inner_size"
-        )
-        val innerCorner by animateFloatAsState(
-            targetValue = if (isRecording) 8f else 29f,
-            animationSpec = tween(durationMillis = 150),
-            label = "shutter_inner_corner"
-        )
+        if (isRecording) {
+            val infinite = rememberInfiniteTransition(label = "shutter_rec_pulse")
+            val pulseScale by infinite.animateFloat(
+                initialValue = 1.0f,
+                targetValue = 1.14f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "shutter_pulse_scale"
+            )
+            val pulseAlpha by infinite.animateFloat(
+                initialValue = 0.55f,
+                targetValue = 0.08f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "shutter_pulse_alpha"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                        alpha = pulseAlpha
+                    }
+                    .border(2.dp, RecordCrimson, CircleShape)
+            )
+        }
+
+        // Pure GPU scaleX/scaleY morph instead of animating dp size (zero layout pass!)
         Box(
             modifier = Modifier
-                .size(innerSize.dp)
+                .size(58.dp)
+                .graphicsLayer {
+                    scaleX = innerScale
+                    scaleY = innerScale
+                }
                 .background(innerColor, RoundedCornerShape(innerCorner.dp))
         )
     }
 }
 
-/** Circular gallery thumbnail button opening the last capture. */
+/** Circular gallery thumbnail button with pop bounce when a new capture arrives. */
 @Composable
 fun GalleryPreviewButton(
     thumbnail: Bitmap?,
@@ -437,19 +563,34 @@ fun GalleryPreviewButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val animatedRot by animateFloatAsState(
-        targetValue = iconRotationDeg,
-        animationSpec = tween(durationMillis = 160),
-        label = "gallery_rot"
-    )
+    val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
+    val interactionSource = remember { MutableInteractionSource() }
+    val popScale = remember { Animatable(1f) }
+
+    LaunchedEffect(thumbnail) {
+        if (thumbnail != null) {
+            popScale.snapTo(1.18f)
+            popScale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 560f))
+        }
+    }
+
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(50.dp)
+            .pressBounce(interactionSource, scaleDown = 0.88f)
+            .graphicsLayer {
+                scaleX = popScale.value
+                scaleY = popScale.value
+            }
             .frostedGlass(shape = CircleShape, borderColor = Color(0x52FFFFFF))
             .testTag("gallery_preview_button")
             .semantics { contentDescription = "Open last capture in gallery" }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         if (thumbnail != null) {
             Image(
@@ -473,7 +614,7 @@ fun GalleryPreviewButton(
     }
 }
 
-/** Minimal EIS toggle pill. */
+/** Minimal EIS toggle pill with animated dot/label color and tactile pressBounce. */
 @Composable
 fun EisTogglePill(
     eisEnabled: Boolean,
@@ -481,18 +622,26 @@ fun EisTogglePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val animatedRot by animateFloatAsState(
-        targetValue = iconRotationDeg,
-        animationSpec = tween(durationMillis = 160),
-        label = "eis_rot"
-    )
+    val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
+    val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(50)
     val desc = stringResource(R.string.cd_eis_toggle)
+    val dotColor by animateColorAsState(
+        targetValue = if (eisEnabled) FocusGreen else TextMuted,
+        animationSpec = tween(160),
+        label = "eis_dot_color"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (eisEnabled) TextPrimary else TextMuted,
+        animationSpec = tween(160),
+        label = "eis_label_color"
+    )
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .heightIn(min = 48.dp)
+            .pressBounce(interactionSource, scaleDown = 0.9f)
             .then(
                 if (eisEnabled) {
                     Modifier.frostedGlassActive(shape = shape, accentBorder = FocusGreen.copy(alpha = 0.85f))
@@ -502,7 +651,11 @@ fun EisTogglePill(
             )
             .testTag("eis_toggle_pill")
             .semantics { contentDescription = desc }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 14.dp)
     ) {
         Row(
@@ -512,19 +665,21 @@ fun EisTogglePill(
             Box(
                 modifier = Modifier
                     .size(6.dp)
-                    .background(if (eisEnabled) FocusGreen else TextMuted, CircleShape)
+                    .background(dotColor, CircleShape)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = stringResource(R.string.eis_label),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (eisEnabled) TextPrimary else TextMuted
+                color = labelColor
             )
         }
     }
 }
 
-/** Minimal Photo / Video mode switch strip. */
+/**
+ * Silky Photo / Video mode switch strip with a GPU-translated sliding amber capsule!
+ */
 @Composable
 fun ModeSwitchStrip(
     currentMode: CaptureMode,
@@ -532,37 +687,65 @@ fun ModeSwitchStrip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    var segmentWidthPx by remember { mutableIntStateOf(0) }
+    val selectedIndex = if (currentMode == CaptureMode.PHOTO) 0f else 1f
+    val pillProgress by animateFloatAsState(
+        targetValue = selectedIndex,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
+        label = "mode_pill_slide"
+    )
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
         modifier = modifier
             .frostedGlass(shape = RoundedCornerShape(50))
-            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .padding(4.dp)
     ) {
-        CaptureMode.entries.forEach { mode ->
-            val selected = mode == currentMode
-            val label = if (mode == CaptureMode.PHOTO) stringResource(R.string.mode_photo)
-            else stringResource(R.string.mode_video)
+        // Sliding amber indicator rendered strictly on offset/draw phase (zero relayout!)
+        if (segmentWidthPx > 0) {
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .then(
-                        if (selected) {
-                            Modifier.background(OpticalAmber.copy(alpha = 0.2f), RoundedCornerShape(50))
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .heightIn(min = 48.dp)
-                    .testTag("mode_${mode.name.lowercase(Locale.US)}")
-                    .clickable(enabled = enabled) { onSelectMode(mode) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) OpticalAmber else TextSecondary
+                    .width(with(androidx.compose.ui.platform.LocalDensity.current) { segmentWidthPx.toDp() })
+                    .height(40.dp)
+                    .offset { IntOffset(x = (pillProgress * segmentWidthPx).roundToInt(), y = 0) }
+                    .background(OpticalAmber.copy(alpha = 0.22f), RoundedCornerShape(50))
+                    .border(0.75.dp, OpticalAmber.copy(alpha = 0.45f), RoundedCornerShape(50))
+            )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CaptureMode.entries.forEach { mode ->
+                val selected = mode == currentMode
+                val label = if (mode == CaptureMode.PHOTO) stringResource(R.string.mode_photo)
+                else stringResource(R.string.mode_video)
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) OpticalAmber else TextSecondary,
+                    animationSpec = tween(160),
+                    label = "mode_text_color"
                 )
+                val interaction = remember(mode) { MutableInteractionSource() }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .onSizeChanged { if (it.width > 0) segmentWidthPx = it.width }
+                        .heightIn(min = 40.dp)
+                        .height(40.dp)
+                        .pressBounce(interaction, scaleDown = 0.94f)
+                        .testTag("mode_${mode.name.lowercase(Locale.US)}")
+                        .clickable(
+                            enabled = enabled,
+                            interactionSource = interaction,
+                            indication = null
+                        ) { onSelectMode(mode) }
+                        .padding(horizontal = 18.dp)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

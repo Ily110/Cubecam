@@ -52,7 +52,6 @@ data class CameraSettings(
     val videoBitrateMbps: Int = 20,
     val previewResolution: PreviewResolution = PreviewResolution.P720,
     val compositionGuide: CompositionGuide = CompositionGuide.OFF,
-    val xpanStampEnabled: Boolean = true,
     val levelGaugeEnabled: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
     val selfTimer: SelfTimerOption = SelfTimerOption.OFF,
@@ -72,7 +71,6 @@ class SettingsRepository(private val context: Context) {
         val BITRATE_MBPS = intPreferencesKey("bitrate_mbps")
         val PREVIEW_RES = stringPreferencesKey("preview_res")
         val COMP_GUIDE = stringPreferencesKey("comp_guide")
-        val XPAN_STAMP = booleanPreferencesKey("xpan_stamp")
         val LEVEL_GAUGE = booleanPreferencesKey("level_gauge")
         val MIRROR_FRONT = booleanPreferencesKey("mirror_front")
         val SELF_TIMER = intPreferencesKey("self_timer")
@@ -97,7 +95,6 @@ class SettingsRepository(private val context: Context) {
                 .getOrDefault(PreviewResolution.P720),
             compositionGuide = runCatching { CompositionGuide.valueOf(guideName) }
                 .getOrDefault(CompositionGuide.OFF),
-            xpanStampEnabled = prefs[Keys.XPAN_STAMP] ?: true,
             levelGaugeEnabled = prefs[Keys.LEVEL_GAUGE] ?: true,
             mirrorFrontCamera = prefs[Keys.MIRROR_FRONT] ?: true,
             selfTimer = SelfTimerOption.entries.firstOrNull { it.seconds == timerVal } ?: SelfTimerOption.OFF,
@@ -126,10 +123,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCompositionGuide(guide: CompositionGuide) {
         context.settingsDataStore.edit { it[Keys.COMP_GUIDE] = guide.name }
-    }
-
-    suspend fun setXpanStampEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.XPAN_STAMP] = enabled }
     }
 
     suspend fun setLevelGaugeEnabled(enabled: Boolean) {

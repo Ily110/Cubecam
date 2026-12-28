@@ -134,15 +134,10 @@ fun HemisphereArcDial(
                         val dx = change.position.x - startPos.x
                         val dy = change.position.y - startPos.y
 
-                        // EV uses natural wheel direction: dragging DOWN lowers EV, UP raises EV!
-                        val axisDelta = when {
-                            dialType == ManualDialType.EV && landscapeRef -> -dy
-                            dialType == ManualDialType.EV && !landscapeRef -> {
-                                if (abs(dy) >= abs(dx) * 0.85f) -dy else -dx
-                            }
-                            landscapeRef -> -dy
-                            else -> dx
-                        }
+                        // Consistent direction across all dials:
+                        // Portrait: LEFT decreases (-), RIGHT increases (+)
+                        // Landscape: DOWN decreases (-), UP increases (+)
+                        val axisDelta = if (landscapeRef) -dy else dx
 
                         val nextNorm = (startNorm + axisDelta / travelPx).coerceIn(0f, 1f)
                         dragNorm = nextNorm
@@ -222,12 +217,10 @@ fun HemisphereArcDial(
             val minorLen = 10.dp.toPx()
             val outerPad = 5.dp.toPx()
 
-            // Opposite wheel orientation for EV so ticks roll directly WITH your finger
-            val tickDirection = if (dialType == ManualDialType.EV) -1f else 1f
-
+            // Lower (-) ticks sit on LEFT (Portrait) / BOTTOM (Landscape); higher (+) sit on RIGHT / TOP
             for (i in 0..tickCount) {
                 val t = i.toFloat() / tickCount.toFloat()
-                val angleDeg = centerAngle + tickDirection * (t - norm) * spanDeg
+                val angleDeg = centerAngle + (t - norm) * spanDeg
                 if (angleDeg < startDeg + 4f || angleDeg > startDeg + sweepDeg - 4f) continue
 
                 val rad = angleDeg * (PI / 180.0)
@@ -320,6 +313,31 @@ fun CircularManualButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val activeScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = when {
+            isActive -> 1.08f
+            isDimmed -> 0.94f
+            else -> 1f
+        },
+        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 560f),
+        label = "manual_btn_scale"
+    )
+    val dimAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (isDimmed) 0.34f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        label = "manual_btn_alpha"
+    )
+    val valueColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (isActive) OpticalAmber else TextPrimary,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        label = "manual_val_color"
+    )
+    val titleColor by androidx.compose.animation.animateColorAsState(
+        targetValue = if (isActive) OpticalAmber.copy(alpha = 0.85f) else TextSecondary,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        label = "manual_title_color"
+    )
     val containerMod = if (isActive) {
         Modifier.frostedGlassActive(shape = CircleShape, accentBorder = OpticalAmber)
     } else {
@@ -330,11 +348,20 @@ fun CircularManualButton(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(54.dp)
-            .graphicsLayer { alpha = if (isDimmed) 0.35f else 1f }
+            .pressBounce(interactionSource, scaleDown = 0.88f)
+            .graphicsLayer {
+                alpha = dimAlpha
+                scaleX = activeScale
+                scaleY = activeScale
+            }
             .then(containerMod)
             .testTag("manual_btn_${dialType.name.lowercase(Locale.US)}")
             .semantics { contentDescription = contentDesc }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -346,14 +373,14 @@ fun CircularManualButton(
             Text(
                 text = valueLabel,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 11.sp),
-                color = if (isActive) OpticalAmber else TextPrimary,
+                color = valueColor,
                 maxLines = 1
             )
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = shortTitle,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, lineHeight = 9.sp),
-                color = if (isActive) OpticalAmber.copy(alpha = 0.85f) else TextSecondary,
+                color = titleColor,
                 maxLines = 1
             )
         }

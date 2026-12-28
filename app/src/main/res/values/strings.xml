@@ -52,7 +52,6 @@
     <string name="settings_bitrate">Video Bitrate</string>
     <string name="settings_preview_res">Preview Resolution</string>
     <string name="settings_guides">Composition Guides</string>
-    <string name="settings_xpan_stamp">XPan Date-Back Stamp</string>
     <string name="settings_level_gauge">Horizon Level</string>
     <string name="settings_self_timer">Self-Timer</string>
     <string name="settings_mirror_front">Mirror Front Camera</string>

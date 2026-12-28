@@ -88,6 +88,14 @@ class Camera2Controller(
     private var focusTriggerPending = false
 
     private val lockAeRunnable = Runnable { lockAutoExposure() }
+    private val applyPendingZoomRunnable = Runnable {
+        val session = captureSession ?: return@Runnable
+        val builder = requestBuilder ?: return@Runnable
+        applyZoomToBuilder(builder, currentZoomRatio)
+        runCatching {
+            session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
+        }
+    }
 
     fun isCameraActiveFor(front: Boolean): Boolean {
         return isOpeningOrOpen && isFrontCamera == front && !closedExplicitly
@@ -460,16 +468,11 @@ class Camera2Controller(
 
     fun setZoomRatio(zoom: Float) {
         val clamped = zoom.coerceIn(minZoomRatio, maxZoomRatio)
+        if (abs(clamped - currentZoomRatio) < 0.004f) return
         currentZoomRatio = clamped
         if (!::camHandler.isInitialized) return
-        camHandler.post {
-            val session = captureSession ?: return@post
-            val builder = requestBuilder ?: return@post
-            applyZoomToBuilder(builder, clamped)
-            runCatching {
-                session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
-            }
-        }
+        camHandler.removeCallbacks(applyPendingZoomRunnable)
+        camHandler.post(applyPendingZoomRunnable)
     }
 
     private fun applyZoomToBuilder(builder: CaptureRequest.Builder, zoom: Float) {

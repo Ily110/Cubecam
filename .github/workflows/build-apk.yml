@@ -37,18 +37,28 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Prepare fast Release keystore (same certificate so app updates smoothly)
+        run: |
+          cp -f debug.keystore release-ci.keystore
+          keytool -changealias -keystore release-ci.keystore \
+            -storepass android -alias androiddebugkey -destalias upload -keypass android
+
       - name: Ensure gradlew is executable
         run: chmod +x gradlew
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Build Fast Release APK
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/release-ci.keystore
+          STORE_PASSWORD: android
+          KEY_PASSWORD: android
+        run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Upload CubeCam APK
         uses: actions/upload-artifact@v4
         with:
           name: CubeCam-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30

@@ -1,16 +1,26 @@
 package com.example.ui
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -41,6 +51,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -52,21 +63,23 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.PreviewResolution
+import com.example.data.WhiteBalancePreset
 import com.example.ui.theme.OpticalAmber
 import com.example.ui.theme.PureBlack
 import com.example.ui.theme.TextPrimary
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Main CubeCam full-bleed viewfinder screen tuned for silky smooth Exynos 850 performance:
- * - Zero-stretch SurfaceView matching exact screen aspect & orientation (no resize flicker).
- * - Tap circular EV/WB/LUT button once -> full-width HemisphereArcDial opens directly above
- *   (Portrait) or left (Landscape); touch & drag anywhere on the hemisphere; release to fade out.
- * - Real hardware Camera2 EV compensation (no fake shader darkening!).
- * - XPan matte bars stay locked to the phone's physical long edges (vertical in Portrait,
- *   horizontal top/bottom in Landscape).
+ * - Completely isolated SurfaceView, HorizonLevelOverlay, TopControlCluster, ZoomButton,
+ *   ManualButtons, GalleryButton, and EisToggle so tilt wobble, timer ticks, zoom pinches,
+ *   and device rotation NEVER trigger full-screen CameraScreen recompositions.
+ * - GPU-composited spring/cubic-bezier animations across dials, shutter, mode switch pill,
+ *   LUT drawer, countdown, AE/REC badges, and shutter blink.
  */
 @Composable
 fun CameraScreen(
@@ -107,11 +120,9 @@ fun CameraScreen(
     }
 
     val previewRes = state.settings.previewResolution
-    val currentZoomRef by rememberUpdatedState(state.zoomRatio)
     val minZoomRef by rememberUpdatedState(state.minZoomRatio)
     val maxZoomRef by rememberUpdatedState(state.maxZoomRatio)
 
-    // Track last active dial so the hemisphere renders cleanly during fadeOut animation
     var lastDialType by remember { mutableStateOf(ManualDialType.EV) }
     if (state.activeDial != null) {
         lastDialType = state.activeDial!!
@@ -119,8 +130,13 @@ fun CameraScreen(
 
     val auxControlsAlpha by animateFloatAsState(
         targetValue = if (state.activeDial == null) 1f else 0f,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = 160),
         label = "aux_controls_alpha"
+    )
+    val auxControlsScale by animateFloatAsState(
+        targetValue = if (state.activeDial == null) 1f else 0.94f,
+        animationSpec = tween(durationMillis = 160),
+        label = "aux_controls_scale"
     )
 
     BoxWithConstraints(
@@ -145,47 +161,15 @@ fun CameraScreen(
             bufH = (((viewHpx * scale).roundToInt() / 2) * 2).coerceAtLeast(2)
         }
 
-        // 1. Live OpenGL ES 3.0 SurfaceView viewfinder (orientation-matched aspect, zero resize flicker)
-        key(previewRes) {
-            AndroidView(
-                factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        val sizeKey = bufW * 100000 + bufH
-                        tag = sizeKey
-                        holder.setFixedSize(bufW, bufH)
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                viewModel.onPreviewSurfaceReady(holder.surface, bufW, bufH)
-                            }
-
-                            override fun surfaceChanged(
-                                holder: SurfaceHolder,
-                                format: Int,
-                                width: Int,
-                                height: Int
-                            ) {
-                                viewModel.onPreviewSurfaceSizeChanged(width, height)
-                            }
-
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                viewModel.onPreviewSurfaceDestroyed()
-                            }
-                        })
-                    }
-                },
-                update = { sv ->
-                    val sizeKey = bufW * 100000 + bufH
-                    if (sv.tag != sizeKey) {
-                        sv.tag = sizeKey
-                        sv.holder.setFixedSize(bufW, bufH)
-                        viewModel.onPreviewSurfaceSizeChanged(bufW, bufH)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("camera_preview_surface")
-            )
-        }
+        // 1. Live OpenGL ES 3.0 SurfaceView viewfinder (completely isolated from UI recomposition!)
+        CameraViewfinderHost(
+            previewRes = previewRes,
+            bufW = bufW,
+            bufH = bufH,
+            onReady = viewModel::onPreviewSurfaceReady,
+            onSizeChanged = viewModel::onPreviewSurfaceSizeChanged,
+            onDestroyed = viewModel::onPreviewSurfaceDestroyed
+        )
 
         // 2. Gesture plane: single-tap -> close open dial/drawer or AF-only lock; pinch -> hardware zoom
         Box(
@@ -197,7 +181,7 @@ fun CameraScreen(
                         val downPos = down.position
                         var zoomed = false
                         var movedTooFar = false
-                        var lastZoom = currentZoomRef
+                        var lastZoom = viewModel.zoomRatio.value
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -230,21 +214,21 @@ fun CameraScreen(
                 }
         )
 
-        // 3. Composition Guides (XPan matte bars locked to physical long edges: vertical in Portrait!)
+        // 3. Composition Guides (XPan matte bars locked to physical long edges)
         key(state.settings.compositionGuide, isLandscape) {
             CompositionGuidesOverlay(guide = state.settings.compositionGuide)
         }
 
-        // 3b. Zero-lag Horizon Spirit Level
+        // 3b. Isolated zero-lag Horizon Spirit Level (GPU-rotated inside leaf composable!)
         HorizonLevelOverlay(
-            tiltDegrees = state.horizonTiltDeg,
+            tiltFlow = viewModel.horizonTiltDeg,
             visible = state.settings.levelGaugeEnabled && state.activeDial == null
         )
 
         // 4. Focus-Only Optical Reticle
         FocusRingOverlay(
             focusPoint = state.focusPoint,
-            onUnlockTap = { viewModel.unlockFocus() }
+            onUnlockTap = viewModel::unlockFocus
         )
 
         // 4b. Top-Right Minimal Spec Readout (e.g. "1080P · 30FPS")
@@ -277,16 +261,16 @@ fun CameraScreen(
                 .safeDrawingPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
-            TopControlCluster(
+            TopControlClusterIsolated(
                 isLutDrawerOpen = state.isLutDrawerOpen,
                 hasActiveLut = state.settings.activeLutId != null,
                 aeLocked = state.aeLocked,
                 isRecording = state.isRecording,
-                recordingElapsedSec = state.recordingElapsedSec,
-                iconRotationDeg = state.sensorRotationDeg,
-                onSmileyClick = { viewModel.toggleLutDrawer() },
-                onSettingsClick = { viewModel.openSettings() },
-                onSwitchCameraClick = { viewModel.switchCamera() }
+                recordingElapsedFlow = viewModel.recordingElapsedSec,
+                sensorRotationFlow = viewModel.sensorRotationDeg,
+                onSmileyClick = viewModel::toggleLutDrawer,
+                onSettingsClick = viewModel::openSettings,
+                onSwitchCameraClick = viewModel::switchCamera
             )
 
             LiveLutDrawer(
@@ -294,13 +278,13 @@ fun CameraScreen(
                 presets = state.lutPresets,
                 activeLutId = state.settings.activeLutId,
                 onImportClick = { cubePickerLauncher.launch(arrayOf("*/*")) },
-                onSelectNone = { viewModel.selectNoneLut() },
-                onSelectPreset = { viewModel.selectLutPreset(it) },
-                onLongPressPreset = { viewModel.requestDeleteLut(it) }
+                onSelectNone = viewModel::selectNoneLut,
+                onSelectPreset = viewModel::selectLutPreset,
+                onLongPressPreset = viewModel::requestDeleteLut
             )
         }
 
-        // 6. Full-Width Interactive Hemisphere Dial (opens on single button tap, fades out on lift!)
+        // 6. Full-Width Interactive Hemisphere Dial with silky GPU slide + scale + fade!
         val evSpan = (state.maxEvStops - state.minEvStops).coerceAtLeast(0.1f)
         val evNorm = ((state.evStops - state.minEvStops) / evSpan).coerceIn(0f, 1f)
         val wbNorm = wbToNormalized(state.wbPreset)
@@ -323,10 +307,29 @@ fun CameraScreen(
                 .then(dialPositionMod)
                 .zIndex(4f)
         ) {
+            val enterAnim = if (isLandscape) {
+                fadeIn(tween(160)) +
+                    slideInHorizontally(spring(dampingRatio = 0.78f, stiffness = 480f)) { it / 4 } +
+                    scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(1f, 0.5f), animationSpec = tween(170))
+            } else {
+                fadeIn(tween(160)) +
+                    slideInVertically(spring(dampingRatio = 0.78f, stiffness = 480f)) { it / 3 } +
+                    scaleIn(initialScale = 0.94f, transformOrigin = TransformOrigin(0.5f, 1f), animationSpec = tween(170))
+            }
+            val exitAnim = if (isLandscape) {
+                fadeOut(tween(170)) +
+                    slideOutHorizontally(tween(170)) { it / 5 } +
+                    scaleOut(targetScale = 0.95f, transformOrigin = TransformOrigin(1f, 0.5f), animationSpec = tween(170))
+            } else {
+                fadeOut(tween(170)) +
+                    slideOutVertically(tween(170)) { it / 4 } +
+                    scaleOut(targetScale = 0.95f, transformOrigin = TransformOrigin(0.5f, 1f), animationSpec = tween(170))
+            }
+
             AnimatedVisibility(
                 visible = state.activeDial != null,
-                enter = fadeIn(animationSpec = tween(durationMillis = 140)),
-                exit = fadeOut(animationSpec = tween(durationMillis = 220))
+                enter = enterAnim,
+                exit = exitAnim
             ) {
                 val dial = state.activeDial ?: lastDialType
                 val (norm, readout, title) = when (dial) {
@@ -352,7 +355,7 @@ fun CameraScreen(
                     readoutText = readout,
                     titleText = title,
                     isLandscape = isLandscape,
-                    onDragStart = { viewModel.onDialDragStarted() },
+                    onDragStart = viewModel::onDialDragStarted,
                     onNormalizedChange = { nextNorm ->
                         when (dial) {
                             ManualDialType.EV -> viewModel.setEvStops(state.minEvStops + nextNorm * evSpan)
@@ -360,12 +363,17 @@ fun CameraScreen(
                             ManualDialType.LUT -> viewModel.setLutIntensity(nextNorm)
                         }
                     },
-                    onDragEnd = { viewModel.onDialDragFinished() }
+                    onDragEnd = viewModel::onDialDragFinished
                 )
             }
         }
 
         // 7. Responsive Portrait Bottom Deck / Landscape Right-Edge Deck
+        val auxLayerMod = Modifier.graphicsLayer {
+            alpha = auxControlsAlpha
+            scaleX = auxControlsScale
+            scaleY = auxControlsScale
+        }
         if (isLandscape) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -380,21 +388,21 @@ fun CameraScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    ZoomCircleButton(
-                        zoomRatio = state.zoomRatio,
-                        iconRotationDeg = state.sensorRotationDeg,
+                    ZoomCircleButtonIsolated(
+                        zoomFlow = viewModel.zoomRatio,
+                        sensorRotationFlow = viewModel.sensorRotationDeg,
                         enabled = state.activeDial == null,
-                        onClick = { viewModel.cycleQuickZoom() },
-                        modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
+                        onClick = viewModel::cycleQuickZoom,
+                        modifier = auxLayerMod
                     )
-                    ManualButtonsStrip(
+                    ManualButtonsStripIsolated(
                         evStops = state.evStops,
                         wbPreset = state.wbPreset,
                         lutIntensity = state.lutIntensity,
                         activeDial = state.activeDial,
                         isLandscape = true,
-                        iconRotationDeg = state.sensorRotationDeg,
-                        onToggleDial = { viewModel.toggleDial(it) }
+                        sensorRotationFlow = viewModel.sensorRotationDeg,
+                        onToggleDial = viewModel::toggleDial
                     )
                 }
 
@@ -406,23 +414,23 @@ fun CameraScreen(
                         .padding(vertical = 12.dp)
                         .testTag("shutter_bar_landscape")
                 ) {
-                    EisTogglePill(
+                    EisTogglePillIsolated(
                         eisEnabled = state.settings.eisEnabled,
-                        iconRotationDeg = state.sensorRotationDeg,
-                        onClick = { viewModel.toggleEis() }
+                        sensorRotationFlow = viewModel.sensorRotationDeg,
+                        onClick = viewModel::toggleEis
                     )
 
                     DualPurposeShutterButton(
                         captureMode = state.captureMode,
                         isRecording = state.isRecording,
-                        onTap = { viewModel.onShutterTap() },
-                        onHoldStart = { viewModel.onShutterLongPressStart() },
-                        onHoldEnd = { viewModel.onShutterLongPressEnd() }
+                        onTap = viewModel::onShutterTap,
+                        onHoldStart = viewModel::onShutterLongPressStart,
+                        onHoldEnd = viewModel::onShutterLongPressEnd
                     )
 
-                    GalleryPreviewButton(
+                    GalleryPreviewButtonIsolated(
                         thumbnail = state.lastMediaThumb,
-                        iconRotationDeg = state.sensorRotationDeg,
+                        sensorRotationFlow = viewModel.sensorRotationDeg,
                         onClick = openGallery
                     )
                 }
@@ -437,30 +445,34 @@ fun CameraScreen(
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 16.dp)
             ) {
-                ZoomCircleButton(
-                    zoomRatio = state.zoomRatio,
-                    iconRotationDeg = state.sensorRotationDeg,
+                ZoomCircleButtonIsolated(
+                    zoomFlow = viewModel.zoomRatio,
+                    sensorRotationFlow = viewModel.sensorRotationDeg,
                     enabled = state.activeDial == null,
-                    onClick = { viewModel.cycleQuickZoom() },
-                    modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
+                    onClick = viewModel::cycleQuickZoom,
+                    modifier = auxLayerMod
                 )
 
-                ManualButtonsStrip(
+                ManualButtonsStripIsolated(
                     evStops = state.evStops,
                     wbPreset = state.wbPreset,
                     lutIntensity = state.lutIntensity,
                     activeDial = state.activeDial,
                     isLandscape = false,
-                    iconRotationDeg = state.sensorRotationDeg,
-                    onToggleDial = { viewModel.toggleDial(it) }
+                    sensorRotationFlow = viewModel.sensorRotationDeg,
+                    onToggleDial = viewModel::toggleDial
                 )
 
-                if (!state.isRecording) {
+                AnimatedVisibility(
+                    visible = !state.isRecording,
+                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
+                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140))
+                ) {
                     ModeSwitchStrip(
                         currentMode = state.captureMode,
                         enabled = state.activeDial == null,
-                        onSelectMode = { viewModel.setCaptureMode(it) },
-                        modifier = Modifier.graphicsLayer { alpha = auxControlsAlpha }
+                        onSelectMode = viewModel::setCaptureMode,
+                        modifier = auxLayerMod
                     )
                 }
 
@@ -472,63 +484,79 @@ fun CameraScreen(
                         .padding(horizontal = 8.dp)
                         .testTag("shutter_bar_portrait")
                 ) {
-                    GalleryPreviewButton(
+                    GalleryPreviewButtonIsolated(
                         thumbnail = state.lastMediaThumb,
-                        iconRotationDeg = state.sensorRotationDeg,
+                        sensorRotationFlow = viewModel.sensorRotationDeg,
                         onClick = openGallery
                     )
 
                     DualPurposeShutterButton(
                         captureMode = state.captureMode,
                         isRecording = state.isRecording,
-                        onTap = { viewModel.onShutterTap() },
-                        onHoldStart = { viewModel.onShutterLongPressStart() },
-                        onHoldEnd = { viewModel.onShutterLongPressEnd() }
+                        onTap = viewModel::onShutterTap,
+                        onHoldStart = viewModel::onShutterLongPressStart,
+                        onHoldEnd = viewModel::onShutterLongPressEnd
                     )
 
                     Box(
                         contentAlignment = Alignment.CenterEnd,
                         modifier = Modifier.widthIn(min = 68.dp)
                     ) {
-                        EisTogglePill(
+                        EisTogglePillIsolated(
                             eisEnabled = state.settings.eisEnabled,
-                            iconRotationDeg = state.sensorRotationDeg,
-                            onClick = { viewModel.toggleEis() }
+                            sensorRotationFlow = viewModel.sensorRotationDeg,
+                            onClick = viewModel::toggleEis
                         )
                     }
                 }
             }
         }
 
-        // 8. Subtle camera reconnect banner (only shown on persistent HAL error)
-        val camError = state.cameraError
-        if (camError != null && !state.isRecording) {
+        // 8. Subtle animated camera reconnect banner (only shown on persistent HAL error)
+        AnimatedVisibility(
+            visible = state.cameraError != null && !state.isRecording,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
-                    .align(Alignment.Center)
                     .frostedGlassElevated()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("camera_error_banner")
             ) {
                 Text(
-                    text = camError,
+                    text = state.cameraError.orEmpty(),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextPrimary
                 )
-                TextButton(onClick = { viewModel.retryOpenCamera() }) {
+                TextButton(onClick = viewModel::retryOpenCamera) {
                     Text(text = "Retry", color = OpticalAmber)
                 }
             }
         }
 
-        // 8b. Crisp center self-timer countdown display
-        if (state.countdownSec > 0) {
+        // 8b. Crisp center self-timer countdown display with per-second spring pop
+        AnimatedVisibility(
+            visible = state.countdownSec > 0,
+            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.8f, animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.86f, animationSpec = tween(120)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            val tickScale = remember { Animatable(1f) }
+            LaunchedEffect(state.countdownSec) {
+                tickScale.snapTo(1.26f)
+                tickScale.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 480f))
+            }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .align(Alignment.Center)
+                    .graphicsLayer {
+                        scaleX = tickScale.value
+                        scaleY = tickScale.value
+                    }
                     .frostedGlassElevated()
                     .padding(horizontal = 28.dp, vertical = 14.dp)
                     .testTag("self_timer_countdown")
@@ -541,29 +569,22 @@ fun CameraScreen(
             }
         }
 
-        // 9. Crisp 80ms black shutter blink flash overlay
-        if (state.isShutterBlinkVisible) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(PureBlack)
-            )
-        }
+        // 9. Smooth GPU shutter blink flash overlay
+        ShutterBlinkOverlay(visible = state.isShutterBlinkVisible)
 
         // 10. Settings Bottom Sheet
         SettingsBottomSheet(
             visible = state.isSettingsOpen,
             settings = state.settings,
-            onDismiss = { viewModel.closeSettings() },
-            onVideoResSelected = { viewModel.setVideoResolution(it) },
-            onVideoFpsSelected = { viewModel.setVideoFps(it) },
-            onBitrateSelected = { viewModel.setVideoBitrate(it) },
-            onPreviewResSelected = { viewModel.setPreviewResolution(it) },
-            onGuideSelected = { viewModel.setCompositionGuide(it) },
-            onXpanStampToggled = { viewModel.setXpanStampEnabled(it) },
-            onLevelGaugeToggled = { viewModel.setLevelGaugeEnabled(it) },
-            onSelfTimerSelected = { viewModel.setSelfTimer(it) },
-            onMirrorFrontToggled = { viewModel.setMirrorFrontCamera(it) },
+            onDismiss = viewModel::closeSettings,
+            onVideoResSelected = viewModel::setVideoResolution,
+            onVideoFpsSelected = viewModel::setVideoFps,
+            onBitrateSelected = viewModel::setVideoBitrate,
+            onPreviewResSelected = viewModel::setPreviewResolution,
+            onGuideSelected = viewModel::setCompositionGuide,
+            onLevelGaugeToggled = viewModel::setLevelGaugeEnabled,
+            onSelfTimerSelected = viewModel::setSelfTimer,
+            onMirrorFrontToggled = viewModel::setMirrorFrontCamera,
             onAudioToggled = { enabled ->
                 if (enabled && !hasAudioPermission) {
                     onRequestAudioPermission()
@@ -575,8 +596,172 @@ fun CameraScreen(
         // 11. Custom LUT deletion confirmation dialog
         DeleteLutConfirmDialog(
             preset = state.pendingDeleteLut,
-            onConfirm = { viewModel.confirmDeleteLut() },
-            onDismiss = { viewModel.dismissDeleteLut() }
+            onConfirm = viewModel::confirmDeleteLut,
+            onDismiss = viewModel::dismissDeleteLut
         )
     }
+}
+
+@Composable
+private fun ShutterBlinkOverlay(visible: Boolean) {
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            alpha.snapTo(0.92f)
+            alpha.animateTo(0f, animationSpec = tween(durationMillis = 140))
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { this.alpha = alpha.value }
+            .background(PureBlack)
+    )
+}
+
+@Composable
+private fun CameraViewfinderHost(
+    previewRes: PreviewResolution,
+    bufW: Int,
+    bufH: Int,
+    onReady: (Surface, Int, Int) -> Unit,
+    onSizeChanged: (Int, Int) -> Unit,
+    onDestroyed: () -> Unit
+) {
+    key(previewRes) {
+        AndroidView(
+            factory = { ctx ->
+                SurfaceView(ctx).apply {
+                    val sizeKey = bufW * 100000 + bufH
+                    tag = sizeKey
+                    holder.setFixedSize(bufW, bufH)
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) {
+                            onReady(holder.surface, bufW, bufH)
+                        }
+
+                        override fun surfaceChanged(
+                            holder: SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int
+                        ) {
+                            onSizeChanged(width, height)
+                        }
+
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            onDestroyed()
+                        }
+                    })
+                }
+            },
+            update = { sv ->
+                val sizeKey = bufW * 100000 + bufH
+                if (sv.tag != sizeKey) {
+                    sv.tag = sizeKey
+                    sv.holder.setFixedSize(bufW, bufH)
+                    onSizeChanged(bufW, bufH)
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("camera_preview_surface")
+        )
+    }
+}
+
+@Composable
+private fun TopControlClusterIsolated(
+    isLutDrawerOpen: Boolean,
+    hasActiveLut: Boolean,
+    aeLocked: Boolean,
+    isRecording: Boolean,
+    recordingElapsedFlow: StateFlow<Long>,
+    sensorRotationFlow: StateFlow<Float>,
+    onSmileyClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    onSwitchCameraClick: () -> Unit
+) {
+    val elapsed by recordingElapsedFlow.collectAsStateWithLifecycle()
+    val rot by sensorRotationFlow.collectAsStateWithLifecycle()
+    TopControlCluster(
+        isLutDrawerOpen = isLutDrawerOpen,
+        hasActiveLut = hasActiveLut,
+        aeLocked = aeLocked,
+        isRecording = isRecording,
+        recordingElapsedSec = elapsed,
+        iconRotationDeg = rot,
+        onSmileyClick = onSmileyClick,
+        onSettingsClick = onSettingsClick,
+        onSwitchCameraClick = onSwitchCameraClick
+    )
+}
+
+@Composable
+private fun ZoomCircleButtonIsolated(
+    zoomFlow: StateFlow<Float>,
+    sensorRotationFlow: StateFlow<Float>,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zoom by zoomFlow.collectAsStateWithLifecycle()
+    val rot by sensorRotationFlow.collectAsStateWithLifecycle()
+    ZoomCircleButton(
+        zoomRatio = zoom,
+        iconRotationDeg = rot,
+        enabled = enabled,
+        onClick = onClick,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ManualButtonsStripIsolated(
+    evStops: Float,
+    wbPreset: WhiteBalancePreset,
+    lutIntensity: Float,
+    activeDial: ManualDialType?,
+    isLandscape: Boolean,
+    sensorRotationFlow: StateFlow<Float>,
+    onToggleDial: (ManualDialType) -> Unit
+) {
+    val rot by sensorRotationFlow.collectAsStateWithLifecycle()
+    ManualButtonsStrip(
+        evStops = evStops,
+        wbPreset = wbPreset,
+        lutIntensity = lutIntensity,
+        activeDial = activeDial,
+        isLandscape = isLandscape,
+        iconRotationDeg = rot,
+        onToggleDial = onToggleDial
+    )
+}
+
+@Composable
+private fun EisTogglePillIsolated(
+    eisEnabled: Boolean,
+    sensorRotationFlow: StateFlow<Float>,
+    onClick: () -> Unit
+) {
+    val rot by sensorRotationFlow.collectAsStateWithLifecycle()
+    EisTogglePill(
+        eisEnabled = eisEnabled,
+        iconRotationDeg = rot,
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun GalleryPreviewButtonIsolated(
+    thumbnail: Bitmap?,
+    sensorRotationFlow: StateFlow<Float>,
+    onClick: () -> Unit
+) {
+    val rot by sensorRotationFlow.collectAsStateWithLifecycle()
+    GalleryPreviewButton(
+        thumbnail = thumbnail,
+        iconRotationDeg = rot,
+        onClick = onClick
+    )
 }

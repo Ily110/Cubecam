@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.net.Uri
+import android.os.SystemClock
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -90,6 +91,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
+
+    // Isolated high-frequency StateFlows so tilt wobble, timer ticks, zoom pinches,
+    // and device rotation never trigger full-screen CameraScreen recompositions.
+    private val _horizonTiltDeg = MutableStateFlow(0f)
+    val horizonTiltDeg: StateFlow<Float> = _horizonTiltDeg.asStateFlow()
+
+    private val _recordingElapsedSec = MutableStateFlow(0L)
+    val recordingElapsedSec: StateFlow<Long> = _recordingElapsedSec.asStateFlow()
+
+    private val _zoomRatio = MutableStateFlow(1.0f)
+    val zoomRatio: StateFlow<Float> = _zoomRatio.asStateFlow()
+
+    private val _sensorRotationDeg = MutableStateFlow(0f)
+    val sensorRotationDeg: StateFlow<Float> = _sensorRotationDeg.asStateFlow()
 
     private var cameraSurfaceTexture: SurfaceTexture? = null
     private var recordingTimerJob: Job? = null
@@ -183,15 +198,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onSensorRotationChanged(iconRotationDeg: Float) {
-        if (_uiState.value.sensorRotationDeg != iconRotationDeg) {
-            _uiState.update { it.copy(sensorRotationDeg = iconRotationDeg) }
+        if (_sensorRotationDeg.value != iconRotationDeg) {
+            _sensorRotationDeg.value = iconRotationDeg
         }
     }
 
     fun onHorizonTiltChanged(tiltDeg: Float) {
         if (!_uiState.value.settings.levelGaugeEnabled) return
-        if (_uiState.value.horizonTiltDeg != tiltDeg) {
-            _uiState.update { it.copy(horizonTiltDeg = tiltDeg) }
+        if (_horizonTiltDeg.value != tiltDeg) {
+            _horizonTiltDeg.value = tiltDeg
         }
     }
 
@@ -236,6 +251,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = cameraController.isFrontCamera
+                _zoomRatio.value = _zoomRatio.value.coerceIn(
+                    cameraController.minZoomRatio,
+                    cameraController.maxZoomRatio
+                )
                 _uiState.update {
                     it.copy(
                         minZoomRatio = cameraController.minZoomRatio,
@@ -243,8 +262,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         minEvStops = cameraController.minEvStops,
                         maxEvStops = cameraController.maxEvStops,
                         actualVideoFps = cameraController.actualFps,
-                        evStops = it.evStops.coerceIn(cameraController.minEvStops, cameraController.maxEvStops),
-                        zoomRatio = it.zoomRatio.coerceIn(cameraController.minZoomRatio, cameraController.maxZoomRatio)
+                        evStops = it.evStops.coerceIn(cameraController.minEvStops, cameraController.maxEvStops)
                     )
                 }
             }
@@ -268,9 +286,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             onStreamSizeSelected = { size, _ ->
                 glRenderer.updateStreamSize(size.width, size.height)
                 glRenderer.isFrontCamera = nextFront
+                _zoomRatio.value = 1.0f
                 _uiState.update {
                     it.copy(
-                        zoomRatio = 1.0f,
                         minZoomRatio = cameraController.minZoomRatio,
                         maxZoomRatio = cameraController.maxZoomRatio,
                         minEvStops = cameraController.minEvStops,
@@ -280,7 +298,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         )
-        _uiState.update { it.copy(focusPoint = null, afLocked = false, zoomRatio = 1.0f) }
+        _zoomRatio.value = 1.0f
+        _uiState.update { it.copy(focusPoint = null, afLocked = false) }
     }
 
     fun retryOpenCamera() {
@@ -310,11 +329,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val maxZ = _uiState.value.maxZoomRatio
         val clamped = targetZoom.coerceIn(minZ, maxZ)
         cameraController.setZoomRatio(clamped)
-        _uiState.update { it.copy(zoomRatio = clamped) }
+        _zoomRatio.value = clamped
     }
 
     fun cycleQuickZoom() {
-        val cur = _uiState.value.zoomRatio
+        val cur = _zoomRatio.value
         val maxZ = _uiState.value.maxZoomRatio
         val next = when {
             cur < 1.5f && maxZ >= 2.0f -> 2.0f
@@ -486,8 +505,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val isXpan = settings.compositionGuide == CompositionGuide.XPAN_65_24
         val mirrorFront = cameraController.isFrontCamera && settings.mirrorFrontCamera
 
-        // Capture full graded frame for XPan so MediaStoreSaver frames it cleanly with
-        // pure-black bars + bottom-left "XPAN-II CUBE CAM" & bottom-right date imprint!
+        // Capture native 65:24 cropped frame when XPan guide is enabled
         val outW: Int
         val outH: Int
         if (isXpan) {
@@ -515,9 +533,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     context = getApplication(),
                     bitmap = bitmap,
                     rotationDegrees = 0,
-                    isFrontCamera = mirrorFront,
-                    xpanFrameWithStamp = isXpan,
-                    includeStampText = settings.xpanStampEnabled
+                    isFrontCamera = mirrorFront
                 )
                 bitmap.recycle()
                 withContext(Dispatchers.Main) {
@@ -604,15 +620,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             glRenderer.attachVideoEncoderSurface(encSurface, recW, recH, bakeXpanBars = bakeBars)
         }
         soundPlayer.playStartRecord()
-        _uiState.update { it.copy(isRecording = true, recordingElapsedSec = 0L) }
+        _recordingElapsedSec.value = 0L
+        _uiState.update { it.copy(isRecording = true) }
 
         recordingTimerJob?.cancel()
         recordingTimerJob = viewModelScope.launch {
-            val startMs = System.currentTimeMillis()
+            val startMs = SystemClock.elapsedRealtime()
             while (true) {
-                delay(500L)
-                val sec = (System.currentTimeMillis() - startMs) / 1000L
-                _uiState.update { it.copy(recordingElapsedSec = sec) }
+                delay(1000L)
+                val sec = (SystemClock.elapsedRealtime() - startMs) / 1000L
+                _recordingElapsedSec.value = sec
             }
         }
     }
@@ -623,7 +640,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         recordingTimerJob = null
         glRenderer.detachVideoEncoderSurface()
         soundPlayer.playStopRecord()
-        _uiState.update { it.copy(isRecording = false, recordingElapsedSec = 0L) }
+        _recordingElapsedSec.value = 0L
+        _uiState.update { it.copy(isRecording = false) }
 
         viewModelScope.launch(Dispatchers.IO) {
             val (uri, ok) = videoRecorder.stop()
@@ -755,10 +773,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setCompositionGuide(guide: CompositionGuide) {
         glRenderer.xpanEnabled = (guide == CompositionGuide.XPAN_65_24)
         viewModelScope.launch { settingsRepo.setCompositionGuide(guide) }
-    }
-
-    fun setXpanStampEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setXpanStampEnabled(enabled) }
     }
 
     fun setLevelGaugeEnabled(enabled: Boolean) {

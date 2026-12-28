@@ -39,6 +39,8 @@ class MainActivity : ComponentActivity() {
     private var displayManager: DisplayManager? = null
     private var lastIconRot: Float = Float.NaN
     private var lastTiltDeg: Int = 999
+    private var lastTiltTimeMs: Long = 0L
+    private var cachedDisplayRotationDeg: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -172,6 +174,7 @@ class MainActivity : ComponentActivity() {
             Surface.ROTATION_270 -> 270
             else -> 0
         }
+        cachedDisplayRotationDeg = deg
         viewModel.onDisplayRotationChanged(deg)
     }
 
@@ -180,12 +183,16 @@ class MainActivity : ComponentActivity() {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
 
-                // Compute smooth throttled horizon roll tilt relative to nearest 90° cardinal axis
-                val rawMod = orientation % 90
-                val tilt = if (rawMod <= 45) -rawMod else (90 - rawMod)
-                if (kotlin.math.abs(tilt - lastTiltDeg) >= 1) {
-                    lastTiltDeg = tilt
-                    viewModel.onHorizonTiltChanged(tilt.toFloat())
+                val now = android.os.SystemClock.uptimeMillis()
+                // Throttle horizon tilt updates (~33Hz max) to keep main thread crisp
+                if (now - lastTiltTimeMs >= 30L) {
+                    val rawMod = orientation % 90
+                    val tilt = if (rawMod <= 45) -rawMod else (90 - rawMod)
+                    if (kotlin.math.abs(tilt - lastTiltDeg) >= 1) {
+                        lastTiltDeg = tilt
+                        lastTiltTimeMs = now
+                        viewModel.onHorizonTiltChanged(tilt.toFloat())
+                    }
                 }
 
                 val snapped = when (orientation) {
@@ -195,14 +202,7 @@ class MainActivity : ComponentActivity() {
                     in 335..359, in 0..25 -> 0
                     else -> return // hysteresis deadzone prevents rapid jitter at 45° corners
                 }
-                val dispRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-                val dispDeg = when (dispRot) {
-                    Surface.ROTATION_90 -> 90
-                    Surface.ROTATION_180 -> 180
-                    Surface.ROTATION_270 -> 270
-                    else -> 0
-                }
-                val relative = (dispDeg - snapped + 360) % 360
+                val relative = (cachedDisplayRotationDeg - snapped + 360) % 360
                 val iconRot = when (relative) {
                     90 -> 90f
                     270 -> -90f
