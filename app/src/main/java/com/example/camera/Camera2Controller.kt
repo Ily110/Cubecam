@@ -23,9 +23,9 @@ import kotlin.math.abs
 /**
  * Lightweight native Camera2 controller tuned for Exynos 850 (Samsung Galaxy F12):
  * - Single 1080p SurfaceTexture feeding the OpenGL ES 3.0 live LUT engine.
- * - Brief initial AE settle followed by CONTROL_AE_LOCK = true so brightness never jumps.
+ * - Continuous live AE (CONTROL_AE_LOCK = false) so EV bias re-meters dynamically when zooming or panning.
  * - Continuous video AF (CONTROL_AF_MODE_CONTINUOUS_VIDEO).
- * - Focus-only tap lock (FLAG_AF via CONTROL_AF_REGIONS ONLY; zero AE metering shift).
+ * - Focus-only tap lock (FLAG_AF via CONTROL_AF_REGIONS while keeping AE live).
  * - Instant live hardware EIS toggle (CONTROL_VIDEO_STABILIZATION_MODE).
  */
 class Camera2Controller(
@@ -105,11 +105,16 @@ class Camera2Controller(
     private var currentSurfaceTexture: SurfaceTexture? = null
     private var focusTriggerPending = false
 
-    private val lockAeRunnable = Runnable { lockAutoExposure() }
     private val applyPendingZoomRunnable = Runnable {
         val session = captureSession ?: return@Runnable
         val builder = requestBuilder ?: return@Runnable
         applyZoomToBuilder(builder, currentZoomRatio)
+        val isManualExp = manualSensorSupported && (manualIso != null || manualShutterNs != null)
+        if (!isManualExp) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+            applyEvToBuilder(builder, currentEvIndex)
+        }
         runCatching {
             session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
         }
@@ -396,9 +401,6 @@ class Camera2Controller(
                             session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
                         }
                         onStateChanged(false, false, null)
-                        // Allow brief 450ms auto-exposure settle on launch, then lock AE so brightness never jumps
-                        camHandler.removeCallbacks(lockAeRunnable)
-                        camHandler.postDelayed(lockAeRunnable, 450L)
                     }
 
                     override fun onConfigureFailed(session: CameraCaptureSession) {
@@ -457,18 +459,20 @@ class Camera2Controller(
     }
 
     fun lockAutoExposure() {
+        // Auto-exposure stays continuously live so EV compensation dynamically adapts across zoom/pan.
         if (!::camHandler.isInitialized) return
         camHandler.post {
-            if (evAdjusting || manualIso != null || manualShutterNs != null) return@post
+            if (manualIso != null || manualShutterNs != null) return@post
             val session = captureSession ?: return@post
             val builder = requestBuilder ?: return@post
-            builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
             applyEvToBuilder(builder, currentEvIndex)
-            aeLocked = true
+            aeLocked = false
             runCatching {
                 session.setRepeatingRequest(builder.build(), captureCallback, camHandler)
             }
-            onStateChanged(aeLocked, afLocked, null)
+            onStateChanged(false, afLocked, null)
         }
     }
 
@@ -481,14 +485,13 @@ class Camera2Controller(
         val targetIndex = kotlin.math.round(stops / evStepFloat).toInt()
             .coerceIn(minEvIndex, maxEvIndex)
         val wasManual = manualIso != null || manualShutterNs != null
-        if (targetIndex == currentEvIndex && !evAdjusting && !wasManual) return
-        val changed = targetIndex != currentEvIndex || wasManual
+        if (targetIndex == currentEvIndex && !evAdjusting && !wasManual && !aeLocked) return
+        val changed = targetIndex != currentEvIndex || wasManual || aeLocked
         currentEvIndex = targetIndex
         manualIso = null
         manualShutterNs = null
         if (!changed || !::camHandler.isInitialized) return
 
-        camHandler.removeCallbacks(lockAeRunnable)
         camHandler.removeCallbacks(applyPendingExposureRunnable)
         camHandler.post {
             val session = captureSession ?: return@post
@@ -504,10 +507,6 @@ class Camera2Controller(
             if (wasLocked) {
                 onStateChanged(false, afLocked, null)
             }
-            if (!evAdjusting) {
-                camHandler.removeCallbacks(lockAeRunnable)
-                camHandler.postDelayed(lockAeRunnable, 650L)
-            }
         }
     }
 
@@ -517,7 +516,6 @@ class Camera2Controller(
         if (clamped == manualIso) return
         manualIso = clamped
         if (!manualSensorSupported || !::camHandler.isInitialized) return
-        camHandler.removeCallbacks(lockAeRunnable)
         camHandler.removeCallbacks(applyPendingExposureRunnable)
         aeLocked = false
         camHandler.post(applyPendingExposureRunnable)
@@ -529,7 +527,6 @@ class Camera2Controller(
         if (clamped == manualShutterNs) return
         manualShutterNs = clamped
         if (!manualSensorSupported || !::camHandler.isInitialized) return
-        camHandler.removeCallbacks(lockAeRunnable)
         camHandler.removeCallbacks(applyPendingExposureRunnable)
         aeLocked = false
         camHandler.post(applyPendingExposureRunnable)
@@ -551,17 +548,13 @@ class Camera2Controller(
             }
         } else {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
             applyEvToBuilder(builder, currentEvIndex)
         }
     }
 
     fun setEvAdjusting(active: Boolean) {
         evAdjusting = active
-        if (!::camHandler.isInitialized) return
-        camHandler.removeCallbacks(lockAeRunnable)
-        if (!active && manualIso == null && manualShutterNs == null) {
-            camHandler.postDelayed(lockAeRunnable, 650L)
-        }
     }
 
     private fun applyEvToBuilder(builder: CaptureRequest.Builder, evIndex: Int) {
@@ -640,7 +633,7 @@ class Camera2Controller(
     /**
      * Focus-ONLY tap lock (FLAG_AF behavior):
      * Sets ONLY CONTROL_AF_REGIONS and triggers CONTROL_AF_TRIGGER_START while keeping
-     * CONTROL_AE_LOCK = true and NEVER touching AE regions or precapture metering.
+     * continuous variable AE active (CONTROL_AE_LOCK = false) with current EV bias.
      */
     fun tapToFocusOnly(normX: Float, normY: Float, displayRotationDegrees: Int) {
         if (!::camHandler.isInitialized) return
@@ -659,13 +652,15 @@ class Camera2Controller(
                 .coerceIn(sensorRect.top, (sensorRect.bottom - boxH).coerceAtLeast(sensorRect.top))
             val afRect = MeteringRectangle(left, top, boxW, boxH, MeteringRectangle.METERING_WEIGHT_MAX)
 
-            // Keep manual ISO/SS untouched; otherwise keep AE locked and untouched
+            // Keep manual ISO/SS untouched; otherwise keep live AE unlocked with current EV bias
             val isManualExp = manualSensorSupported && (manualIso != null || manualShutterNs != null)
             if (isManualExp) {
                 applyExposureModeToBuilder(builder)
             } else {
-                builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
-                aeLocked = true
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+                applyEvToBuilder(builder, currentEvIndex)
+                aeLocked = false
             }
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(afRect))
@@ -682,7 +677,8 @@ class Camera2Controller(
                     if (isManualExp) {
                         applyExposureModeToBuilder(this)
                     } else {
-                        set(CaptureRequest.CONTROL_AE_LOCK, true)
+                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        set(CaptureRequest.CONTROL_AE_LOCK, false)
                         applyEvToBuilder(this, currentEvIndex)
                     }
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
@@ -712,14 +708,23 @@ class Camera2Controller(
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, null)
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            val isManualExp = manualSensorSupported && (manualIso != null || manualShutterNs != null)
+            if (isManualExp) {
+                applyExposureModeToBuilder(builder)
+            } else {
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, false)
+                applyEvToBuilder(builder, currentEvIndex)
+                aeLocked = false
+            }
             runCatching {
-                val isManualExp = manualSensorSupported && (manualIso != null || manualShutterNs != null)
                 val cancelReq = cameraDevice?.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)?.apply {
                     targetSurface?.let { addTarget(it) }
                     if (isManualExp) {
                         applyExposureModeToBuilder(this)
                     } else {
-                        set(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
+                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        set(CaptureRequest.CONTROL_AE_LOCK, false)
                         applyEvToBuilder(this, currentEvIndex)
                     }
                     set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
@@ -792,15 +797,11 @@ class Camera2Controller(
         closedExplicitly = true
         openGeneration++
         if (!::camHandler.isInitialized) return
-        camHandler.removeCallbacks(lockAeRunnable)
         camHandler.post { closeInternal(preserveGeneration = true) }
     }
 
     private fun closeInternal(preserveGeneration: Boolean = false) {
         if (!preserveGeneration) openGeneration++
-        if (::camHandler.isInitialized) {
-            camHandler.removeCallbacks(lockAeRunnable)
-        }
         isOpeningOrOpen = false
         runCatching { captureSession?.close() }
         captureSession = null

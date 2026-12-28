@@ -26,16 +26,16 @@ import com.example.ui.theme.OpticalAmber
  * Uses direct hardware rounded-rect background + crisp hairline border with ZERO
  * drawWithContent passes, ZERO per-frame Brush allocations, and ZERO offscreen saveLayers.
  */
-private val HardwareGlassFill = Color(0x9E0E0E10)
-private val HardwareGlassFillActive = Color(0xCC18181B)
-private val HardwareGlassBorder = Color(0x33FFFFFF)
+private val HardwareGlassFill = Color(0x820B0B0D)
+private val HardwareGlassFillActive = Color(0xCC161618)
+private val HardwareGlassBorder = Color(0x24FFFFFF)
 private val HardwareGlassBorderActive = OpticalAmber
 
 fun Modifier.frostedGlass(
     shape: Shape = RoundedCornerShape(50),
     fillColor: Color = HardwareGlassFill,
     borderColor: Color = HardwareGlassBorder,
-    borderWidth: Dp = 0.75.dp,
+    borderWidth: Dp = 0.6.dp,
     @Suppress("UNUSED_PARAMETER") highlightEnabled: Boolean = false
 ): Modifier = this
     .background(color = fillColor, shape = shape)
@@ -46,7 +46,7 @@ fun Modifier.frostedGlassActive(
     accentBorder: Color = HardwareGlassBorderActive
 ): Modifier = this
     .background(color = HardwareGlassFillActive, shape = shape)
-    .border(width = 1.25.dp, color = accentBorder, shape = shape)
+    .border(width = 1.dp, color = accentBorder, shape = shape)
 
 fun Modifier.frostedGlassElevated(
     shape: Shape = RoundedCornerShape(22.dp),

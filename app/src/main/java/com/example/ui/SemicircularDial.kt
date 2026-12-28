@@ -320,7 +320,8 @@ fun CircularManualButton(
     iconRotationDeg: Float,
     contentDesc: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isOverridden: Boolean = false
 ) {
     val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val activeScale by androidx.compose.animation.core.animateFloatAsState(
@@ -338,12 +339,12 @@ fun CircularManualButton(
         label = "manual_btn_alpha"
     )
     val valueColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isActive) OpticalAmber else TextPrimary,
+        targetValue = if (isActive || isOverridden) OpticalAmber else TextPrimary,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
         label = "manual_val_color"
     )
     val titleColor by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isActive) OpticalAmber.copy(alpha = 0.85f) else TextSecondary,
+        targetValue = if (isActive) OpticalAmber.copy(alpha = 0.85f) else TextSecondary.copy(alpha = 0.65f),
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
         label = "manual_title_color"
     )

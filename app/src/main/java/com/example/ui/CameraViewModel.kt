@@ -19,6 +19,7 @@ import com.example.data.SettingsRepository
 import com.example.data.VideoFps
 import com.example.data.VideoResolution
 import com.example.data.WhiteBalancePreset
+import com.example.gl.HistogramData
 import com.example.gl.LutCameraRenderer
 import com.example.lut.LutPreset
 import com.example.lut.LutRepository
@@ -72,7 +73,6 @@ data class CameraUiState(
     val lastMediaUri: Uri? = null,
     val lastMediaThumb: Bitmap? = null,
     val sensorRotationDeg: Float = 0f,
-    val horizonTiltDeg: Float = 0f,
     val countdownSec: Int = 0,
     val actualVideoFps: Int = 30,
     val manualSensorSupported: Boolean = false,
@@ -95,10 +95,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
 
-    // Isolated high-frequency StateFlows so tilt wobble, timer ticks, zoom pinches,
+    // Isolated high-frequency StateFlows so histogram updates, timer ticks, zoom pinches,
     // and device rotation never trigger full-screen CameraScreen recompositions.
-    private val _horizonTiltDeg = MutableStateFlow(0f)
-    val horizonTiltDeg: StateFlow<Float> = _horizonTiltDeg.asStateFlow()
+    private val _histogramData = MutableStateFlow(HistogramData.EMPTY)
+    val histogramData: StateFlow<HistogramData> = _histogramData.asStateFlow()
 
     private val _recordingElapsedSec = MutableStateFlow(0L)
     val recordingElapsedSec: StateFlow<Long> = _recordingElapsedSec.asStateFlow()
@@ -161,6 +161,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (hasCameraPermission && isResumed) {
                 openCameraInternal()
             }
+        },
+        onHistogramUpdated = { data ->
+            _histogramData.value = data
         }
     )
 
@@ -221,13 +224,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onSensorRotationChanged(iconRotationDeg: Float) {
         if (_sensorRotationDeg.value != iconRotationDeg) {
             _sensorRotationDeg.value = iconRotationDeg
-        }
-    }
-
-    fun onHorizonTiltChanged(tiltDeg: Float) {
-        if (!_uiState.value.settings.levelGaugeEnabled) return
-        if (_horizonTiltDeg.value != tiltDeg) {
-            _horizonTiltDeg.value = tiltDeg
         }
     }
 
@@ -841,10 +837,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setCompositionGuide(guide: CompositionGuide) {
         glRenderer.xpanEnabled = (guide == CompositionGuide.XPAN_65_24)
         viewModelScope.launch { settingsRepo.setCompositionGuide(guide) }
-    }
-
-    fun setLevelGaugeEnabled(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setLevelGaugeEnabled(enabled) }
     }
 
     fun setSelfTimer(timer: SelfTimerOption) {

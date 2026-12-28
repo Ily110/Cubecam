@@ -52,7 +52,6 @@ data class CameraSettings(
     val videoBitrateMbps: Int = 20,
     val previewResolution: PreviewResolution = PreviewResolution.P720,
     val compositionGuide: CompositionGuide = CompositionGuide.OFF,
-    val levelGaugeEnabled: Boolean = true,
     val mirrorFrontCamera: Boolean = true,
     val selfTimer: SelfTimerOption = SelfTimerOption.OFF,
     val audioEnabled: Boolean = true,
@@ -71,7 +70,6 @@ class SettingsRepository(private val context: Context) {
         val BITRATE_MBPS = intPreferencesKey("bitrate_mbps")
         val PREVIEW_RES = stringPreferencesKey("preview_res")
         val COMP_GUIDE = stringPreferencesKey("comp_guide")
-        val LEVEL_GAUGE = booleanPreferencesKey("level_gauge")
         val MIRROR_FRONT = booleanPreferencesKey("mirror_front")
         val SELF_TIMER = intPreferencesKey("self_timer")
         val AUDIO_ENABLED = booleanPreferencesKey("audio_enabled")
@@ -95,7 +93,6 @@ class SettingsRepository(private val context: Context) {
                 .getOrDefault(PreviewResolution.P720),
             compositionGuide = runCatching { CompositionGuide.valueOf(guideName) }
                 .getOrDefault(CompositionGuide.OFF),
-            levelGaugeEnabled = prefs[Keys.LEVEL_GAUGE] ?: true,
             mirrorFrontCamera = prefs[Keys.MIRROR_FRONT] ?: true,
             selfTimer = SelfTimerOption.entries.firstOrNull { it.seconds == timerVal } ?: SelfTimerOption.OFF,
             audioEnabled = prefs[Keys.AUDIO_ENABLED] ?: true,
@@ -123,10 +120,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCompositionGuide(guide: CompositionGuide) {
         context.settingsDataStore.edit { it[Keys.COMP_GUIDE] = guide.name }
-    }
-
-    suspend fun setLevelGaugeEnabled(enabled: Boolean) {
-        context.settingsDataStore.edit { it[Keys.LEVEL_GAUGE] = enabled }
     }
 
     suspend fun setMirrorFrontCamera(enabled: Boolean) {

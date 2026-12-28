@@ -38,8 +38,6 @@ class MainActivity : ComponentActivity() {
     private var orientationListener: OrientationEventListener? = null
     private var displayManager: DisplayManager? = null
     private var lastIconRot: Float = Float.NaN
-    private var lastTiltDeg: Int = 999
-    private var lastTiltTimeMs: Long = 0L
     private var cachedDisplayRotationDeg: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -182,18 +180,6 @@ class MainActivity : ComponentActivity() {
         orientationListener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
-
-                val now = android.os.SystemClock.uptimeMillis()
-                // Throttle horizon tilt updates (~33Hz max) to keep main thread crisp
-                if (now - lastTiltTimeMs >= 30L) {
-                    val rawMod = orientation % 90
-                    val tilt = if (rawMod <= 45) -rawMod else (90 - rawMod)
-                    if (kotlin.math.abs(tilt - lastTiltDeg) >= 1) {
-                        lastTiltDeg = tilt
-                        lastTiltTimeMs = now
-                        viewModel.onHorizonTiltChanged(tilt.toFloat())
-                    }
-                }
 
                 val snapped = when (orientation) {
                     in 65..115 -> 90

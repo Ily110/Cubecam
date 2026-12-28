@@ -10,26 +10,51 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import com.example.lut.CubeLut
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.pow
+import kotlin.math.sqrt
+
+/** Lightweight immutable snapshot of the live viewfinder histogram (32 bins, 0..1 normalized). */
+class HistogramData(
+    val luma: FloatArray,
+    val red: FloatArray,
+    val green: FloatArray,
+    val blue: FloatArray,
+    val shadowClipped: Boolean = false,
+    val highlightClipped: Boolean = false
+) {
+    companion object {
+        const val BINS = 32
+        val EMPTY = HistogramData(
+            luma = FloatArray(BINS),
+            red = FloatArray(BINS),
+            green = FloatArray(BINS),
+            blue = FloatArray(BINS)
+        )
+    }
+}
 
 /**
- * Dedicated high-priority OpenGL ES 3.0 rendering engine:
+ * Dedicated OpenGL ES 3.0 rendering engine:
  * - Renders live camera preview with PERFECT 1:1 square-pixel center-crop (zero stretching!).
  * - Simultaneously drives a 1080p (or true 65:24 XPan 1920x704!) MediaCodec H.264 encoder surface.
  * - Captures instant LUT-graded JPEG still bitmaps (true 65:24 panoramic crop when XPan is active).
+ * - Computes a throttled, zero-lag 32-bin luma/RGB histogram from a tiny 32x18 offscreen buffer.
  */
 class LutCameraRenderer(
     private val onCameraTextureReady: (SurfaceTexture) -> Unit,
-    private val onVideoFrameEncoded: (Long) -> Unit = {}
+    private val onVideoFrameEncoded: (Long) -> Unit = {},
+    private val onHistogramUpdated: (HistogramData) -> Unit = {}
 ) {
     private val glThread = HandlerThread("CubeCamGL", Process.THREAD_PRIORITY_DEFAULT)
     private lateinit var glHandler: Handler
@@ -38,6 +63,7 @@ class LutCameraRenderer(
     private var dummySurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var histEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var encoderWidth: Int = 1920
     private var encoderHeight: Int = 1080
     private var encoderBakesXpanBars: Boolean = false
@@ -64,7 +90,18 @@ class LutCameraRenderer(
     private val texMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
     private val recordMvpMatrix = FloatArray(16)
+    private val histMvpMatrix = FloatArray(16)
     private val xpanRectBuf = FloatArray(4)
+
+    // Pre-allocated histogram readback buffers (only 32x18 = 576 pixels, ~2.3KB)
+    private val histBuf: ByteBuffer = ByteBuffer.allocateDirect(HIST_W * HIST_H * 4)
+        .order(ByteOrder.nativeOrder())
+    private val rawLuma = IntArray(HistogramData.BINS)
+    private val rawRed = IntArray(HistogramData.BINS)
+    private val rawGreen = IntArray(HistogramData.BINS)
+    private val rawBlue = IntArray(HistogramData.BINS)
+    private var lastHistTimeMs = 0L
+    @Volatile var histogramEnabled: Boolean = true
 
     // Full-screen quad (positions NDC, texture coords 0..1)
     private val quadPos: FloatBuffer = ByteBuffer.allocateDirect(8 * 4)
@@ -124,6 +161,8 @@ class LutCameraRenderer(
             val core = EglCore()
             eglCore = core
             dummySurface = core.createOffscreenSurface(16, 16)
+            histEglSurface = runCatching { core.createOffscreenSurface(HIST_W, HIST_H) }
+                .getOrDefault(EGL14.EGL_NO_SURFACE)
             core.makeCurrent(dummySurface)
 
             program = GlShaders.createProgram(core.isEs3)
@@ -381,9 +420,98 @@ class LutCameraRenderer(
             if (pendingCapture.get() != null) {
                 processPendingCapture()
             }
+
+            // 4. Throttled live luma/RGB histogram sample (~7 Hz idle, ~4.5 Hz recording)
+            if (histogramEnabled && histEglSurface != EGL14.EGL_NO_SURFACE) {
+                val nowMs = SystemClock.uptimeMillis()
+                val intervalMs = if (isRecording) 220L else 140L
+                if (nowMs - lastHistTimeMs >= intervalMs) {
+                    lastHistTimeMs = nowMs
+                    sampleHistogram(core)
+                }
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "renderFrame error", t)
         }
+    }
+
+    private fun sampleHistogram(core: EglCore) {
+        if (released.get()) return
+        core.makeCurrent(histEglSurface)
+        computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false)
+        drawQuad(HIST_W, HIST_H, histMvpMatrix, applyXpanMask = false)
+        histBuf.position(0)
+        GLES20.glReadPixels(0, 0, HIST_W, HIST_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, histBuf)
+
+        Arrays.fill(rawLuma, 0)
+        Arrays.fill(rawRed, 0)
+        Arrays.fill(rawGreen, 0)
+        Arrays.fill(rawBlue, 0)
+
+        val pixels = HIST_W * HIST_H
+        var shadowClipCount = 0
+        var highlightClipCount = 0
+        histBuf.position(0)
+        for (i in 0 until pixels) {
+            val r = histBuf.get().toInt() and 0xFF
+            val g = histBuf.get().toInt() and 0xFF
+            val b = histBuf.get().toInt() and 0xFF
+            histBuf.get() // alpha
+            // Rec.709 fast integer luminance
+            val y = ((r * 54 + g * 183 + b * 19) shr 8).coerceIn(0, 255)
+            rawLuma[y shr 3]++
+            rawRed[r shr 3]++
+            rawGreen[g shr 3]++
+            rawBlue[b shr 3]++
+            if (y <= 6) shadowClipCount++
+            if (y >= 249) highlightClipCount++
+        }
+
+        var maxLuma = 1
+        var maxRgb = 1
+        for (i in 0 until HistogramData.BINS) {
+            if (rawLuma[i] > maxLuma) maxLuma = rawLuma[i]
+            if (rawRed[i] > maxRgb) maxRgb = rawRed[i]
+            if (rawGreen[i] > maxRgb) maxRgb = rawGreen[i]
+            if (rawBlue[i] > maxRgb) maxRgb = rawBlue[i]
+        }
+
+        val invL = 1f / maxLuma.toFloat()
+        val invC = 1f / maxRgb.toFloat()
+        val lumaNorm = FloatArray(HistogramData.BINS)
+        val rNorm = FloatArray(HistogramData.BINS)
+        val gNorm = FloatArray(HistogramData.BINS)
+        val bNorm = FloatArray(HistogramData.BINS)
+        for (i in 0 until HistogramData.BINS) {
+            lumaNorm[i] = sqrt(rawLuma[i] * invL)
+            rNorm[i] = sqrt(rawRed[i] * invC)
+            gNorm[i] = sqrt(rawGreen[i] * invC)
+            bNorm[i] = sqrt(rawBlue[i] * invC)
+        }
+
+        val invP = 1f / pixels.toFloat()
+        onHistogramUpdated(
+            HistogramData(
+                luma = smoothBins(lumaNorm),
+                red = smoothBins(rNorm),
+                green = smoothBins(gNorm),
+                blue = smoothBins(bNorm),
+                shadowClipped = shadowClipCount * invP > 0.08f,
+                highlightClipped = highlightClipCount * invP > 0.08f
+            )
+        )
+    }
+
+    private fun smoothBins(src: FloatArray): FloatArray {
+        val n = src.size
+        val out = FloatArray(n)
+        for (i in 0 until n) {
+            val prev = src[(i - 1).coerceAtLeast(0)]
+            val cur = src[i]
+            val next = src[(i + 1).coerceAtMost(n - 1)]
+            out[i] = (prev + cur * 2f + next) * 0.25f
+        }
+        return out
     }
 
     private fun processPendingCapture() {
@@ -528,6 +656,7 @@ class LutCameraRenderer(
                         if (program != 0) GLES20.glDeleteProgram(program)
                         core.releaseSurface(previewEglSurface)
                         core.releaseSurface(encoderEglSurface)
+                        core.releaseSurface(histEglSurface)
                         core.releaseSurface(dummySurface)
                         core.release()
                     }
@@ -543,6 +672,8 @@ class LutCameraRenderer(
 
     companion object {
         private const val TAG = "LutCameraRenderer"
+        private const val HIST_W = 32
+        private const val HIST_H = 18
         const val XPAN_ASPECT = 65f / 24f // ~2.7083 classic Hasselblad XPan
 
         /**

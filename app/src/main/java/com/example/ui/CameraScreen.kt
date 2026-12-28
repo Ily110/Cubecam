@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -51,6 +52,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,11 +78,10 @@ import kotlin.math.roundToInt
 
 /**
  * Main CubeCam full-bleed viewfinder screen tuned for silky smooth Exynos 850 performance:
- * - Completely isolated SurfaceView, HorizonLevelOverlay, TopControlCluster, ZoomButton,
- *   ManualButtons, GalleryButton, and EisToggle so tilt wobble, timer ticks, zoom pinches,
+ * - Completely isolated SurfaceView, LiveHistogramIsolated, TopControlCluster, ZoomButton,
+ *   ManualButtons, GalleryButton, and EisToggle so histogram updates, timer ticks, zoom pinches,
  *   and device rotation NEVER trigger full-screen CameraScreen recompositions.
- * - GPU-composited spring/cubic-bezier animations across dials, shutter, mode switch pill,
- *   LUT drawer, countdown, AE/REC badges, and shutter blink.
+ * - Clean, quiet rangefinder layout with unified top-left capsule and integrated top-right histogram.
  */
 @Composable
 fun CameraScreen(
@@ -219,10 +221,26 @@ fun CameraScreen(
             CompositionGuidesOverlay(guide = state.settings.compositionGuide)
         }
 
-        // 3b. Isolated zero-lag Horizon Spirit Level (GPU-rotated inside leaf composable!)
-        HorizonLevelOverlay(
-            tiltFlow = viewModel.horizonTiltDeg,
-            visible = state.settings.levelGaugeEnabled && state.activeDial == null
+        // 3b. Subtle static top & bottom edge scrims for effortless control legibility
+        val topScrim = remember {
+            Brush.verticalGradient(colors = listOf(Color(0x52000000), Color.Transparent))
+        }
+        val bottomScrim = remember {
+            Brush.verticalGradient(colors = listOf(Color.Transparent, Color(0x6E000000)))
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(92.dp)
+                .background(topScrim)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(if (isLandscape) 80.dp else 210.dp)
+                .background(bottomScrim)
         )
 
         // 4. Focus-Only Optical Reticle
@@ -231,27 +249,22 @@ fun CameraScreen(
             onUnlockTap = viewModel::unlockFocus
         )
 
-        // 4b. Top-Right Minimal Spec Readout (e.g. "1080P · 30FPS")
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        // 4b. Top-Right Rotating Live Histogram (integrates compact video spec readout)
+        val resShort = state.settings.videoResolution.label.uppercase().replace("P", "")
+        val timerShort = if (state.settings.selfTimer.seconds > 0) "·${state.settings.selfTimer.label.uppercase()}" else ""
+        val specTag = "${resShort}·${state.actualVideoFps}$timerShort"
+        LiveHistogramIsolated(
+            histogramFlow = viewModel.histogramData,
+            sensorRotationFlow = viewModel.sensorRotationDeg,
+            specText = specTag,
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .safeDrawingPadding()
-                .padding(horizontal = 16.dp, vertical = 18.dp)
-                .frostedGlass()
-                .padding(horizontal = 10.dp, vertical = 5.dp)
-                .testTag("video_spec_badge")
-        ) {
-            val resTag = state.settings.videoResolution.label.uppercase()
-            val fpsTag = "${state.actualVideoFps}FPS"
-            val timerTag = if (state.settings.selfTimer.seconds > 0) " · ${state.settings.selfTimer.label.uppercase()}" else ""
-            Text(
-                text = "$resTag · $fpsTag$timerTag",
-                style = MaterialTheme.typography.labelSmall,
-                color = TextPrimary
-            )
-        }
+                .padding(
+                    top = 12.dp,
+                    end = if (isLandscape) 156.dp else 16.dp
+                )
+        )
 
         // 5. Top-Left Minimal Control Cluster + Live LUT Drawer
         Column(
@@ -293,7 +306,7 @@ fun CameraScreen(
         } else {
             Modifier
                 .navigationBarsPadding()
-                .padding(bottom = if (state.isRecording) 156.dp else 218.dp)
+                .padding(bottom = if (state.isRecording) 128.dp else 174.dp)
         }
 
         Box(
@@ -427,16 +440,8 @@ fun CameraScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 16.dp)
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
-                ZoomCircleButtonIsolated(
-                    zoomFlow = viewModel.zoomRatio,
-                    sensorRotationFlow = viewModel.sensorRotationDeg,
-                    enabled = state.activeDial == null,
-                    onClick = viewModel::cycleQuickZoom,
-                    modifier = auxLayerMod
-                )
-
                 ManualButtonsStripIsolated(
                     evFlow = viewModel.evStops,
                     isoFlow = viewModel.isoValue,
@@ -449,16 +454,32 @@ fun CameraScreen(
                     onToggleDial = viewModel::toggleDial
                 )
 
-                AnimatedVisibility(
-                    visible = !state.isRecording,
-                    enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
-                    exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140))
+                // Merged compact Mode Switch + thumb-side Zoom row opens up the viewfinder
+                Box(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    ModeSwitchStrip(
-                        currentMode = state.captureMode,
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !state.isRecording,
+                        enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
+                        exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f, animationSpec = tween(140)),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        ModeSwitchStrip(
+                            currentMode = state.captureMode,
+                            enabled = state.activeDial == null,
+                            onSelectMode = viewModel::setCaptureMode,
+                            modifier = auxLayerMod
+                        )
+                    }
+
+                    ZoomCircleButtonIsolated(
+                        zoomFlow = viewModel.zoomRatio,
+                        sensorRotationFlow = viewModel.sensorRotationDeg,
                         enabled = state.activeDial == null,
-                        onSelectMode = viewModel::setCaptureMode,
+                        onClick = viewModel::cycleQuickZoom,
                         modifier = auxLayerMod
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 6.dp)
                     )
                 }
 
@@ -568,7 +589,6 @@ fun CameraScreen(
             onBitrateSelected = viewModel::setVideoBitrate,
             onPreviewResSelected = viewModel::setPreviewResolution,
             onGuideSelected = viewModel::setCompositionGuide,
-            onLevelGaugeToggled = viewModel::setLevelGaugeEnabled,
             onSelfTimerSelected = viewModel::setSelfTimer,
             onMirrorFrontToggled = viewModel::setMirrorFrontCamera,
             onAudioToggled = { enabled ->

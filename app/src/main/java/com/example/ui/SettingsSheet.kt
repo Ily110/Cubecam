@@ -52,8 +52,6 @@ import com.example.ui.theme.TextSecondary
  * - Video Bitrate (12 / 20 / 30 Mbps)
  * - Preview Resolution (720p / 540p)
  * - Composition Guides (Off / 3×3 Grid / 65:24 XPan)
- * - XPan Date-Back Stamp (XPAN-II CUBE CAM + date)
- * - Horizon Level Gauge
  * - Self-Timer (Off / 3s / 10s)
  * - Mirror Front Camera
  * - Audio Recording
@@ -69,7 +67,6 @@ fun SettingsBottomSheet(
     onBitrateSelected: (Int) -> Unit,
     onPreviewResSelected: (PreviewResolution) -> Unit,
     onGuideSelected: (CompositionGuide) -> Unit,
-    onLevelGaugeToggled: (Boolean) -> Unit,
     onSelfTimerSelected: (SelfTimerOption) -> Unit,
     onMirrorFrontToggled: (Boolean) -> Unit,
     onAudioToggled: (Boolean) -> Unit
@@ -192,19 +189,6 @@ fun SettingsBottomSheet(
                 },
                 tagPrefix = "setting_guide_",
                 onSelect = onGuideSelected
-            )
-
-            SettingDivider()
-
-            // Horizon Level Gauge
-            SettingRowLabel(stringResource(R.string.settings_level_gauge))
-            Spacer(modifier = Modifier.height(8.dp))
-            SegmentedOptionRow(
-                options = listOf(true, false),
-                selected = settings.levelGaugeEnabled,
-                labelOf = { if (it) stringResource(R.string.option_on) else stringResource(R.string.option_off) },
-                tagPrefix = "setting_level_",
-                onSelect = onLevelGaugeToggled
             )
 
             SettingDivider()

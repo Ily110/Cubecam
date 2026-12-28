@@ -118,87 +118,100 @@ fun TopControlCluster(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
+        // Unified low-profile top-left optical capsule (keeps full 48dp touch targets)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .size(48.dp)
-                .pressBounce(smileyInteraction, scaleDown = 0.88f)
-                .then(
-                    if (lutActive) {
-                        Modifier.frostedGlassActive(shape = CircleShape, accentBorder = OpticalAmber)
-                    } else {
-                        Modifier.frostedGlass(shape = CircleShape)
-                    }
-                )
-                .testTag("smiley_lut_button")
-                .clickable(
-                    interactionSource = smileyInteraction,
-                    indication = null,
-                    onClick = onSmileyClick
-                )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.SentimentSatisfiedAlt,
-                contentDescription = stringResource(R.string.cd_open_lut_drawer),
-                tint = lutIconTint,
-                modifier = Modifier
-                    .size(21.dp)
-                    .graphicsLayer { rotationZ = animatedRot }
-            )
-        }
-
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(48.dp)
-                .pressBounce(settingsInteraction, scaleDown = 0.88f)
-                .frostedGlass(shape = CircleShape)
-                .testTag("settings_gear_button")
-                .clickable(
-                    interactionSource = settingsInteraction,
-                    indication = null,
-                    onClick = onSettingsClick
-                )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Settings,
-                contentDescription = stringResource(R.string.cd_open_settings),
-                tint = TextPrimary,
-                modifier = Modifier
-                    .size(20.dp)
-                    .graphicsLayer { rotationZ = animatedRot }
-            )
-        }
-
-        AnimatedVisibility(
-            visible = !isRecording,
-            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)),
-            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120))
+                .frostedGlass(shape = RoundedCornerShape(50))
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(48.dp)
-                    .pressBounce(switchInteraction, scaleDown = 0.88f)
-                    .frostedGlass(shape = CircleShape)
-                    .testTag("switch_camera_button")
+                    .pressBounce(smileyInteraction, scaleDown = 0.86f)
+                    .testTag("smiley_lut_button")
                     .clickable(
-                        interactionSource = switchInteraction,
+                        interactionSource = smileyInteraction,
                         indication = null,
-                        onClick = onSwitchCameraClick
+                        onClick = onSmileyClick
                     )
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Cameraswitch,
-                    contentDescription = stringResource(R.string.cd_switch_camera),
-                    tint = TextPrimary,
+                    imageVector = Icons.Rounded.SentimentSatisfiedAlt,
+                    contentDescription = stringResource(R.string.cd_open_lut_drawer),
+                    tint = lutIconTint,
                     modifier = Modifier
                         .size(20.dp)
                         .graphicsLayer { rotationZ = animatedRot }
                 )
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(0.5.dp)
+                    .height(16.dp)
+                    .background(Color(0x22FFFFFF))
+            )
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(48.dp)
+                    .pressBounce(settingsInteraction, scaleDown = 0.86f)
+                    .testTag("settings_gear_button")
+                    .clickable(
+                        interactionSource = settingsInteraction,
+                        indication = null,
+                        onClick = onSettingsClick
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = stringResource(R.string.cd_open_settings),
+                    tint = TextPrimary,
+                    modifier = Modifier
+                        .size(19.dp)
+                        .graphicsLayer { rotationZ = animatedRot }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = !isRecording,
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = tween(150)),
+                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f, animationSpec = tween(120))
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .width(0.5.dp)
+                            .height(16.dp)
+                            .background(Color(0x22FFFFFF))
+                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .pressBounce(switchInteraction, scaleDown = 0.86f)
+                            .testTag("switch_camera_button")
+                            .clickable(
+                                interactionSource = switchInteraction,
+                                indication = null,
+                                onClick = onSwitchCameraClick
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cameraswitch,
+                            contentDescription = stringResource(R.string.cd_switch_camera),
+                            tint = TextPrimary,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer { rotationZ = animatedRot }
+                        )
+                    }
+                }
             }
         }
 
@@ -346,10 +359,10 @@ fun ManualButtonsStrip(
     val animatedRot = rememberSmoothIconRotation(iconRotationDeg)
 
     val evLabel = formatEvLabel(evStops)
-    val isoLabel = if (isoValue == null) "AUTO" else isoValue.toString()
-    val ssLabel = if (shutterSpeedNs == null) "AUTO" else formatShutterLabel(shutterSpeedNs)
+    val isoLabel = if (isoValue == null) "A" else isoValue.toString()
+    val ssLabel = if (shutterSpeedNs == null) "A" else formatShutterLabel(shutterSpeedNs)
     val wbLabel = when (wbPreset) {
-        WhiteBalancePreset.AUTO -> "AUTO"
+        WhiteBalancePreset.AUTO -> "A"
         else -> "${wbPreset.kelvin / 100}K"
             .replace("32K", "3.2K")
             .replace("55K", "5.5K")
@@ -371,6 +384,7 @@ fun ManualButtonsStrip(
             shortTitle = "EV",
             isActive = activeDial == ManualDialType.EV,
             isDimmed = activeDial != null && activeDial != ManualDialType.EV,
+            isOverridden = abs(evStops) >= 0.05f,
             iconRotationDeg = animatedRot,
             contentDesc = evDesc,
             onClick = { onToggleDial(ManualDialType.EV) }
@@ -381,6 +395,7 @@ fun ManualButtonsStrip(
             shortTitle = "ISO",
             isActive = activeDial == ManualDialType.ISO,
             isDimmed = activeDial != null && activeDial != ManualDialType.ISO,
+            isOverridden = isoValue != null,
             iconRotationDeg = animatedRot,
             contentDesc = isoDesc,
             onClick = { onToggleDial(ManualDialType.ISO) }
@@ -391,6 +406,7 @@ fun ManualButtonsStrip(
             shortTitle = "SS",
             isActive = activeDial == ManualDialType.SS,
             isDimmed = activeDial != null && activeDial != ManualDialType.SS,
+            isOverridden = shutterSpeedNs != null,
             iconRotationDeg = animatedRot,
             contentDesc = ssDesc,
             onClick = { onToggleDial(ManualDialType.SS) }
@@ -401,6 +417,7 @@ fun ManualButtonsStrip(
             shortTitle = "WB",
             isActive = activeDial == ManualDialType.WB,
             isDimmed = activeDial != null && activeDial != ManualDialType.WB,
+            isOverridden = wbPreset != WhiteBalancePreset.AUTO,
             iconRotationDeg = animatedRot,
             contentDesc = wbDesc,
             onClick = { onToggleDial(ManualDialType.WB) }
@@ -411,6 +428,7 @@ fun ManualButtonsStrip(
             shortTitle = "LUT",
             isActive = activeDial == ManualDialType.LUT,
             isDimmed = activeDial != null && activeDial != ManualDialType.LUT,
+            isOverridden = lutIntensity < 0.99f,
             iconRotationDeg = animatedRot,
             contentDesc = lutDesc,
             onClick = { onToggleDial(ManualDialType.LUT) }
@@ -428,7 +446,7 @@ fun ManualButtonsStrip(
     } else {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = modifier
         ) {
             content()

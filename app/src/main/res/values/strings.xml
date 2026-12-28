@@ -56,8 +56,8 @@
     <string name="settings_bitrate">Video Bitrate</string>
     <string name="settings_preview_res">Preview Resolution</string>
     <string name="settings_guides">Composition Guides</string>
-    <string name="settings_level_gauge">Horizon Level</string>
     <string name="settings_self_timer">Self-Timer</string>
+    <string name="cd_histogram_toggle">Toggle histogram between luminance and RGB</string>
     <string name="settings_mirror_front">Mirror Front Camera</string>
     <string name="settings_audio">Audio Recording</string>
     <string name="guide_off">Off</string>
