@@ -130,12 +130,12 @@ fun CameraScreen(
 
     val auxControlsAlpha by animateFloatAsState(
         targetValue = if (state.activeDial == null) 1f else 0f,
-        animationSpec = tween(durationMillis = 160),
+        animationSpec = tween(durationMillis = 110),
         label = "aux_controls_alpha"
     )
     val auxControlsScale by animateFloatAsState(
-        targetValue = if (state.activeDial == null) 1f else 0.94f,
-        animationSpec = tween(durationMillis = 160),
+        targetValue = if (state.activeDial == null) 1f else 0.95f,
+        animationSpec = tween(durationMillis = 110),
         label = "aux_controls_scale"
     )
 
@@ -325,9 +325,11 @@ fun CameraScreen(
                     maxEvStops = state.maxEvStops,
                     isoSteps = state.isoSteps,
                     shutterStepsNs = state.shutterStepsNs,
+                    apertureSteps = state.availableApertures,
                     evFlow = viewModel.evStops,
                     isoFlow = viewModel.isoValue,
                     shutterFlow = viewModel.shutterSpeedNs,
+                    apertureFlow = viewModel.apertureValue,
                     wbFlow = viewModel.wbPreset,
                     lutFlow = viewModel.lutIntensity,
                     isLandscape = isLandscape,
@@ -335,6 +337,7 @@ fun CameraScreen(
                     onEvChange = viewModel::setEvStops,
                     onIsoChange = viewModel::setIso,
                     onShutterChange = viewModel::setShutterSpeedNs,
+                    onApertureChange = viewModel::setAperture,
                     onWbChange = viewModel::setWhiteBalance,
                     onLutChange = viewModel::setLutIntensity,
                     onDragEnd = viewModel::onDialDragFinished
@@ -377,6 +380,9 @@ fun CameraScreen(
                         evFlow = viewModel.evStops,
                         isoFlow = viewModel.isoValue,
                         shutterFlow = viewModel.shutterSpeedNs,
+                        apertureFlow = viewModel.apertureValue,
+                        apertureSupported = state.apertureSupported,
+                        manualSensorSupported = state.manualSensorSupported,
                         wbFlow = viewModel.wbPreset,
                         lutFlow = viewModel.lutIntensity,
                         activeDial = state.activeDial,
@@ -423,12 +429,15 @@ fun CameraScreen(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(horizontal = 12.dp, vertical = 14.dp)
             ) {
                 ManualButtonsStripIsolated(
                     evFlow = viewModel.evStops,
                     isoFlow = viewModel.isoValue,
                     shutterFlow = viewModel.shutterSpeedNs,
+                    apertureFlow = viewModel.apertureValue,
+                    apertureSupported = state.apertureSupported,
+                    manualSensorSupported = state.manualSensorSupported,
                     wbFlow = viewModel.wbPreset,
                     lutFlow = viewModel.lutIntensity,
                     activeDial = state.activeDial,
@@ -770,9 +779,11 @@ private fun HemisphereArcDialIsolated(
     maxEvStops: Float,
     isoSteps: List<Int>,
     shutterStepsNs: List<Long>,
+    apertureSteps: List<Float>,
     evFlow: StateFlow<Float>,
     isoFlow: StateFlow<Int?>,
     shutterFlow: StateFlow<Long?>,
+    apertureFlow: StateFlow<Float?>,
     wbFlow: StateFlow<WhiteBalancePreset>,
     lutFlow: StateFlow<Float>,
     isLandscape: Boolean,
@@ -780,6 +791,7 @@ private fun HemisphereArcDialIsolated(
     onEvChange: (Float) -> Unit,
     onIsoChange: (Int?) -> Unit,
     onShutterChange: (Long?) -> Unit,
+    onApertureChange: (Float?) -> Unit,
     onWbChange: (WhiteBalancePreset) -> Unit,
     onLutChange: (Float) -> Unit,
     onDragEnd: () -> Unit
@@ -812,6 +824,13 @@ private fun HemisphereArcDialIsolated(
             title = stringResource(R.string.dial_ss_label)
             stepOverride = shutterStepsNs.size.coerceAtLeast(1)
         }
+        ManualDialType.AP -> {
+            val ap by apertureFlow.collectAsStateWithLifecycle()
+            norm = apertureToNormalized(ap, apertureSteps)
+            readout = formatApertureLabel(ap)
+            title = stringResource(R.string.dial_ap_label)
+            stepOverride = (apertureSteps.size - 1).coerceAtLeast(1)
+        }
         ManualDialType.WB -> {
             val wb by wbFlow.collectAsStateWithLifecycle()
             norm = wbToNormalized(wb)
@@ -840,6 +859,7 @@ private fun HemisphereArcDialIsolated(
                 ManualDialType.EV -> onEvChange(minEvStops + nextNorm * evSpan)
                 ManualDialType.ISO -> onIsoChange(normalizedToIso(nextNorm, isoSteps))
                 ManualDialType.SS -> onShutterChange(normalizedToShutter(nextNorm, shutterStepsNs))
+                ManualDialType.AP -> onApertureChange(normalizedToAperture(nextNorm, apertureSteps))
                 ManualDialType.WB -> onWbChange(normalizedToWb(nextNorm))
                 ManualDialType.LUT -> onLutChange(nextNorm)
             }
@@ -854,6 +874,9 @@ private fun ManualButtonsStripIsolated(
     evFlow: StateFlow<Float>,
     isoFlow: StateFlow<Int?>,
     shutterFlow: StateFlow<Long?>,
+    apertureFlow: StateFlow<Float?>,
+    apertureSupported: Boolean,
+    manualSensorSupported: Boolean,
     wbFlow: StateFlow<WhiteBalancePreset>,
     lutFlow: StateFlow<Float>,
     activeDial: ManualDialType?,
@@ -864,6 +887,7 @@ private fun ManualButtonsStripIsolated(
     val ev by evFlow.collectAsStateWithLifecycle()
     val iso by isoFlow.collectAsStateWithLifecycle()
     val ss by shutterFlow.collectAsStateWithLifecycle()
+    val ap by apertureFlow.collectAsStateWithLifecycle()
     val wb by wbFlow.collectAsStateWithLifecycle()
     val lut by lutFlow.collectAsStateWithLifecycle()
     val rot by sensorRotationFlow.collectAsStateWithLifecycle()
@@ -871,6 +895,9 @@ private fun ManualButtonsStripIsolated(
         evStops = ev,
         isoValue = iso,
         shutterSpeedNs = ss,
+        apertureValue = ap,
+        apertureSupported = apertureSupported,
+        manualSensorSupported = manualSensorSupported,
         wbPreset = wb,
         lutIntensity = lut,
         activeDial = activeDial,

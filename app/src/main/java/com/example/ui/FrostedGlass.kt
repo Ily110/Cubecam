@@ -1,7 +1,8 @@
 package com.example.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
@@ -57,8 +58,8 @@ fun Modifier.frostedGlassElevated(
     .border(width = 0.75.dp, color = Color(0x3DFFFFFF), shape = shape)
 
 /**
- * Tactile GPU-composited spring press feedback (scaleX/scaleY read inside graphicsLayer,
- * ZERO layout pass, ZERO offscreen buffers).
+ * Tactile GPU-composited press feedback (scaleX/scaleY read inside graphicsLayer,
+ * ZERO layout pass, ZERO lingering spring oscillations across 20 buttons).
  */
 fun Modifier.pressBounce(
     interactionSource: InteractionSource,
@@ -67,7 +68,7 @@ fun Modifier.pressBounce(
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isPressed) scaleDown else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 900f),
+        animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
         label = "press_bounce_scale"
     )
     graphicsLayer {
@@ -76,12 +77,12 @@ fun Modifier.pressBounce(
     }
 }
 
-/** Shared helper for snapping rotation animations cleanly across optical controls. */
+/** Shared helper for crisp, zero-tail rotation animations across optical controls. */
 @Composable
 fun rememberSmoothIconRotation(targetDegrees: Float): Float {
     val animated by animateFloatAsState(
         targetValue = targetDegrees,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
         label = "optical_icon_rot"
     )
     return animated

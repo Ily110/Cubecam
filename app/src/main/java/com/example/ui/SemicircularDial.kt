@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -97,6 +98,7 @@ fun HemisphereArcDial(
         ManualDialType.EV -> 40
         ManualDialType.ISO -> 12
         ManualDialType.SS -> 14
+        ManualDialType.AP -> 6
         ManualDialType.WB -> 4
         ManualDialType.LUT -> 25
     }
@@ -124,6 +126,7 @@ fun HemisphereArcDial(
                     dragNorm = startNorm
                     isDragging = true
                     var lastDetent = (startNorm * detentSteps).roundToInt()
+                    var lastHapticMs = SystemClock.uptimeMillis()
                     onStartRef()
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
 
@@ -150,7 +153,11 @@ fun HemisphereArcDial(
                         val detent = (nextNorm * detentSteps).roundToInt()
                         if (detent != lastDetent) {
                             lastDetent = detent
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val nowMs = SystemClock.uptimeMillis()
+                            if (nowMs - lastHapticMs >= 45L) {
+                                lastHapticMs = nowMs
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             onChangeRef(detent.toFloat() / detentSteps.toFloat())
                         }
                         change.consume()
@@ -208,6 +215,7 @@ fun HemisphereArcDial(
                 ManualDialType.EV -> 40
                 ManualDialType.ISO -> 24
                 ManualDialType.SS -> 28
+                ManualDialType.AP -> 12
                 ManualDialType.WB -> 4
                 ManualDialType.LUT -> 20
             }
@@ -215,6 +223,7 @@ fun HemisphereArcDial(
                 ManualDialType.EV -> 5
                 ManualDialType.ISO -> 4
                 ManualDialType.SS -> 4
+                ManualDialType.AP -> 2
                 ManualDialType.WB -> 1
                 ManualDialType.LUT -> 5
             }
@@ -321,31 +330,36 @@ fun CircularManualButton(
     contentDesc: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isOverridden: Boolean = false
+    isOverridden: Boolean = false,
+    isSupported: Boolean = true
 ) {
     val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val activeScale by androidx.compose.animation.core.animateFloatAsState(
         targetValue = when {
-            isActive -> 1.08f
-            isDimmed -> 0.94f
+            isActive -> 1.06f
+            isDimmed -> 0.95f
             else -> 1f
         },
-        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.62f, stiffness = 560f),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 110),
         label = "manual_btn_scale"
     )
     val dimAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (isDimmed) 0.34f else 1f,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        targetValue = when {
+            isDimmed -> 0.34f
+            !isSupported -> 0.56f
+            else -> 1f
+        },
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 110),
         label = "manual_btn_alpha"
     )
     val valueColor by androidx.compose.animation.animateColorAsState(
         targetValue = if (isActive || isOverridden) OpticalAmber else TextPrimary,
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 110),
         label = "manual_val_color"
     )
     val titleColor by androidx.compose.animation.animateColorAsState(
         targetValue = if (isActive) OpticalAmber.copy(alpha = 0.85f) else TextSecondary.copy(alpha = 0.65f),
-        animationSpec = androidx.compose.animation.core.tween(durationMillis = 160),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 110),
         label = "manual_title_color"
     )
     val containerMod = if (isActive) {
@@ -437,6 +451,24 @@ fun normalizedToShutter(norm: Float, stepsNs: List<Long>): Long? {
     if (stepsNs.isEmpty()) return null
     val idx = (norm.coerceIn(0f, 1f) * stepsNs.size).roundToInt()
     return if (idx <= 0) null else stepsNs[(idx - 1).coerceIn(0, stepsNs.lastIndex)]
+}
+
+fun formatApertureLabel(fNumber: Float?): String {
+    if (fNumber == null || fNumber <= 0f) return "N/A"
+    return String.format(Locale.US, "f/%.1f", fNumber)
+}
+
+fun apertureToNormalized(fNumber: Float?, steps: List<Float>): Float {
+    if (fNumber == null || steps.size <= 1) return 0f
+    val idx = steps.indexOfFirst { abs(it - fNumber) < 0.05f }.coerceAtLeast(0)
+    return idx.toFloat() / (steps.size - 1).coerceAtLeast(1)
+}
+
+fun normalizedToAperture(norm: Float, steps: List<Float>): Float? {
+    if (steps.isEmpty()) return null
+    val idx = (norm.coerceIn(0f, 1f) * (steps.size - 1)).roundToInt()
+        .coerceIn(0, steps.lastIndex)
+    return steps[idx]
 }
 
 fun wbToNormalized(preset: WhiteBalancePreset): Float {

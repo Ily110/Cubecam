@@ -389,6 +389,9 @@ fun ManualButtonsStrip(
     evStops: Float,
     isoValue: Int?,
     shutterSpeedNs: Long?,
+    apertureValue: Float?,
+    apertureSupported: Boolean,
+    manualSensorSupported: Boolean,
     wbPreset: WhiteBalancePreset,
     lutIntensity: Float,
     activeDial: ManualDialType?,
@@ -402,6 +405,7 @@ fun ManualButtonsStrip(
     val evLabel = formatEvLabel(evStops)
     val isoLabel = if (isoValue == null) "A" else isoValue.toString()
     val ssLabel = if (shutterSpeedNs == null) "A" else formatShutterLabel(shutterSpeedNs)
+    val apLabel = formatApertureLabel(apertureValue)
     val wbLabel = when (wbPreset) {
         WhiteBalancePreset.AUTO -> "A"
         else -> "${wbPreset.kelvin / 100}K"
@@ -415,6 +419,7 @@ fun ManualButtonsStrip(
     val evDesc = stringResource(R.string.cd_manual_ev)
     val isoDesc = stringResource(R.string.cd_manual_iso)
     val ssDesc = stringResource(R.string.cd_manual_ss)
+    val apDesc = stringResource(R.string.cd_manual_ap)
     val wbDesc = stringResource(R.string.cd_manual_wb)
     val lutDesc = stringResource(R.string.cd_manual_lut)
 
@@ -437,6 +442,7 @@ fun ManualButtonsStrip(
             isActive = activeDial == ManualDialType.ISO,
             isDimmed = activeDial != null && activeDial != ManualDialType.ISO,
             isOverridden = isoValue != null,
+            isSupported = manualSensorSupported,
             iconRotationDeg = animatedRot,
             contentDesc = isoDesc,
             onClick = { onToggleDial(ManualDialType.ISO) }
@@ -448,9 +454,22 @@ fun ManualButtonsStrip(
             isActive = activeDial == ManualDialType.SS,
             isDimmed = activeDial != null && activeDial != ManualDialType.SS,
             isOverridden = shutterSpeedNs != null,
+            isSupported = manualSensorSupported,
             iconRotationDeg = animatedRot,
             contentDesc = ssDesc,
             onClick = { onToggleDial(ManualDialType.SS) }
+        )
+        CircularManualButton(
+            dialType = ManualDialType.AP,
+            valueLabel = apLabel,
+            shortTitle = "AP",
+            isActive = activeDial == ManualDialType.AP,
+            isDimmed = activeDial != null && activeDial != ManualDialType.AP,
+            isOverridden = false,
+            isSupported = apertureSupported,
+            iconRotationDeg = animatedRot,
+            contentDesc = apDesc,
+            onClick = { onToggleDial(ManualDialType.AP) }
         )
         CircularManualButton(
             dialType = ManualDialType.WB,
@@ -479,7 +498,7 @@ fun ManualButtonsStrip(
     if (isLandscape) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = modifier
         ) {
             content()
@@ -487,7 +506,7 @@ fun ManualButtonsStrip(
     } else {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = modifier
         ) {
             content()

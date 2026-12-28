@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 
 enum class CaptureMode { PHOTO, VIDEO }
 
-enum class ManualDialType { EV, ISO, SS, WB, LUT }
+enum class ManualDialType { EV, ISO, SS, AP, WB, LUT }
 
 data class FocusPointUi(
     val normX: Float,
@@ -80,6 +80,8 @@ data class CameraUiState(
     val flashMode: FlashMode = FlashMode.OFF,
     val flashSupported: Boolean = false,
     val manualSensorSupported: Boolean = false,
+    val apertureSupported: Boolean = false,
+    val availableApertures: List<Float> = emptyList(),
     val isoSteps: List<Int> = Camera2Controller.DEFAULT_ISO_STEPS,
     val shutterStepsNs: List<Long> = Camera2Controller.DEFAULT_SHUTTER_STEPS_NS,
     val pendingDeleteLut: LutPreset? = null,
@@ -125,6 +127,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _shutterSpeedNs = MutableStateFlow<Long?>(null) // null = AUTO
     val shutterSpeedNs: StateFlow<Long?> = _shutterSpeedNs.asStateFlow()
 
+    private val _apertureValue = MutableStateFlow<Float?>(null)
+    val apertureValue: StateFlow<Float?> = _apertureValue.asStateFlow()
+
     private val _wbPreset = MutableStateFlow(WhiteBalancePreset.AUTO)
     val wbPreset: StateFlow<WhiteBalancePreset> = _wbPreset.asStateFlow()
 
@@ -155,9 +160,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 minEvStops = cameraControllerEvMin(),
                 maxEvStops = cameraControllerEvMax(),
                 flashSupported = cameraControllerFlashSupported(),
+                manualSensorSupported = runCatching { cameraController.manualSensorSupported }.getOrDefault(false),
+                apertureSupported = runCatching { cameraController.apertureSupported }.getOrDefault(false),
+                availableApertures = runCatching { cameraController.availableApertures }.getOrDefault(emptyList()),
+                isoSteps = runCatching { cameraController.availableIsoSteps }.getOrDefault(Camera2Controller.DEFAULT_ISO_STEPS),
+                shutterStepsNs = runCatching { cameraController.availableShutterStepsNs }.getOrDefault(Camera2Controller.DEFAULT_SHUTTER_STEPS_NS),
                 focusPoint = if (!afLocked) null else state.focusPoint
             )
         }
+        runCatching { cameraController.currentAperture }.getOrNull()?.let { _apertureValue.value = it }
     }
 
     private fun cameraControllerZoomMin(): Float = runCatching { cameraController.minZoomRatio }.getOrDefault(1f)
@@ -318,11 +329,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         actualVideoFps = cameraController.actualFps,
                         flashSupported = cameraController.flashSupported,
                         manualSensorSupported = cameraController.manualSensorSupported,
+                        apertureSupported = cameraController.apertureSupported,
+                        availableApertures = cameraController.availableApertures,
                         isoSteps = cameraController.availableIsoSteps,
                         shutterStepsNs = cameraController.availableShutterStepsNs,
                         evStops = _evStops.value
                     )
                 }
+                _apertureValue.value = cameraController.currentAperture
             }
         )
     }
@@ -356,13 +370,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         flashSupported = cameraController.flashSupported,
                         flashMode = if (cameraController.flashSupported) it.flashMode else FlashMode.OFF,
                         manualSensorSupported = cameraController.manualSensorSupported,
+                        apertureSupported = cameraController.apertureSupported,
+                        availableApertures = cameraController.availableApertures,
                         isoSteps = cameraController.availableIsoSteps,
                         shutterStepsNs = cameraController.availableShutterStepsNs
                     )
                 }
+                _apertureValue.value = cameraController.currentAperture
             }
         )
         _zoomRatio.value = 1.0f
+        _isoValue.value = null
+        _shutterSpeedNs.value = null
         _uiState.update { it.copy(focusPoint = null, afLocked = false, flashMode = FlashMode.OFF) }
     }
 
@@ -384,9 +403,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         actualVideoFps = cameraController.actualFps,
-                        flashSupported = cameraController.flashSupported
+                        flashSupported = cameraController.flashSupported,
+                        manualSensorSupported = cameraController.manualSensorSupported,
+                        apertureSupported = cameraController.apertureSupported,
+                        availableApertures = cameraController.availableApertures,
+                        isoSteps = cameraController.availableIsoSteps,
+                        shutterStepsNs = cameraController.availableShutterStepsNs
                     )
                 }
+                _apertureValue.value = cameraController.currentAperture
             }
         )
     }
@@ -417,6 +442,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // --- Manual Tap-to-Open Hemisphere Dial Actions ---
 
     fun toggleDial(type: ManualDialType) {
+        val state = _uiState.value
+        if (type == ManualDialType.AP && !state.apertureSupported) {
+            val fixed = _apertureValue.value
+            val msg = if (fixed != null && fixed > 0f) {
+                "Not supported (fixed ${formatApertureLabel(fixed)} lens)"
+            } else {
+                "Variable aperture not supported on this device"
+            }
+            soundPlayer.playToggleClick()
+            _toasts.tryEmit(msg)
+            return
+        }
+        if ((type == ManualDialType.ISO || type == ManualDialType.SS) && !state.manualSensorSupported) {
+            soundPlayer.playToggleClick()
+            _toasts.tryEmit("Manual ${type.name} not supported on this lens")
+            return
+        }
         glRenderer.pauseHistogramFor(500L)
         _uiState.update { cur ->
             val next = if (cur.activeDial == type) null else type
@@ -486,11 +528,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun setShutterSpeedNs(exposureNs: Long?) {
         if (exposureNs == _shutterSpeedNs.value) return
         if (exposureNs != null && !_uiState.value.manualSensorSupported) {
-            _toasts.tryEmit("Manual shutter unsupported on this lens")
+            _toasts.tryEmit("Manual shutter not supported on this lens")
             return
         }
         _shutterSpeedNs.value = exposureNs
         cameraController.setManualShutterNs(exposureNs)
+        soundPlayer.playDialTick()
+    }
+
+    /** Real Camera2 hardware variable aperture (f-number). */
+    fun setAperture(fNumber: Float?) {
+        val state = _uiState.value
+        if (!state.apertureSupported || fNumber == null) return
+        val matched = state.availableApertures.minByOrNull { kotlin.math.abs(it - fNumber) } ?: return
+        if (matched == _apertureValue.value) return
+        _apertureValue.value = matched
+        cameraController.setAperture(matched)
         soundPlayer.playDialTick()
     }
 

@@ -59,7 +59,7 @@ class LutCameraRenderer(
     private val onVideoFrameEncoded: (Long) -> Unit = {},
     private val onHistogramUpdated: (HistogramData) -> Unit = {}
 ) {
-    private val glThread = HandlerThread("CubeCamGL", Process.THREAD_PRIORITY_DEFAULT)
+    private val glThread = HandlerThread("CubeCamGL", Process.THREAD_PRIORITY_DISPLAY)
     private lateinit var glHandler: Handler
 
     private var eglCore: EglCore? = null
@@ -522,7 +522,7 @@ class LutCameraRenderer(
             // 4. Zero-flush FBO + non-blocking GLsync histogram (paused during recording & touch interactions!)
             if (histogramEnabled && !pauseHistogram && !isRecording && histFboId != 0) {
                 val nowMs = SystemClock.uptimeMillis()
-                if (nowMs >= histPauseUntilMs && nowMs - lastHistTimeMs >= 500L) {
+                if (nowMs >= histPauseUntilMs && nowMs - lastHistTimeMs >= 600L) {
                     lastHistTimeMs = nowMs
                     sampleHistogram()
                 }
