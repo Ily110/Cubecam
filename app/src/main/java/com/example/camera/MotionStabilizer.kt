@@ -182,10 +182,13 @@ class MotionStabilizer(context: Context) : SensorEventListener {
         angleY = angleY * decay + wy * dt
         angleZ = angleZ * decay + wz * dt
 
-        // Soft deadband suppresses sensor thermal noise while stationary
-        val tx = (angleY * GYRO_NDC_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
+        // Cancel angular shake in camera view space (-Z optical axis):
+        // +wy (turn left) moves scene right -> shift quad left (-tx)
+        // +wx (tilt up) moves scene down -> shift quad up (+ty)
+        // +wz (roll CCW) tilts scene CW -> rotate quad CCW (+rollDeg)
+        val tx = (-angleY * GYRO_NDC_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
         val ty = (angleX * GYRO_NDC_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
-        val roll = (-Math.toDegrees(angleZ.toDouble()).toFloat()).coerceIn(-MAX_ROLL_DEG, MAX_ROLL_DEG)
+        val roll = (Math.toDegrees(angleZ.toDouble()).toFloat()).coerceIn(-MAX_ROLL_DEG, MAX_ROLL_DEG)
 
         shiftX += (tx - shiftX) * SMOOTH_ALPHA
         shiftY += (ty - shiftY) * SMOOTH_ALPHA
@@ -222,9 +225,9 @@ class MotionStabilizer(context: Context) : SensorEventListener {
         angleY = angleY * decay + sx
         angleZ = angleZ * decay + dRoll
 
-        val tx = (angleY * GYRO_NDC_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
+        val tx = (-angleY * GYRO_NDC_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
         val ty = (angleX * GYRO_NDC_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
-        val rd = (-Math.toDegrees(angleZ.toDouble()).toFloat()).coerceIn(-MAX_ROLL_DEG, MAX_ROLL_DEG)
+        val rd = (Math.toDegrees(angleZ.toDouble()).toFloat()).coerceIn(-MAX_ROLL_DEG, MAX_ROLL_DEG)
 
         shiftX += (tx - shiftX) * SMOOTH_ALPHA
         shiftY += (ty - shiftY) * SMOOTH_ALPHA
@@ -258,33 +261,50 @@ class MotionStabilizer(context: Context) : SensorEventListener {
             else -> { sxAcc = linX; syAcc = linY; gsx = gx; gsy = gy }
         }
 
-        // Ignore tiny static noise (< 0.08 m/s²)
-        val ax = if (kotlin.math.abs(sxAcc) > 0.08f) sxAcc else 0f
-        val ay = if (kotlin.math.abs(syAcc) > 0.08f) syAcc else 0f
+        // Smooth soft deadband suppresses static sensor noise without stepping during gentle shakes
+        val ax = softDeadband(sxAcc, ACCEL_DEADBAND)
+        val ay = softDeadband(syAcc, ACCEL_DEADBAND)
 
-        // Damped spring-mass integrator mimics floating OIS lens element returning smoothly to center
+        // Damped spring-mass velocity integrator + direct transient impulse mimics a floating OIS lens
         val velDamp = exp(-dt / ACCEL_VEL_TAU_SEC)
         val posDamp = exp(-dt / ACCEL_POS_TAU_SEC)
         velX = velX * velDamp + ax * dt
         velY = velY * velDamp + ay * dt
-        posX = (posX * posDamp + velX * dt * ACCEL_POS_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
-        posY = (posY * posDamp + velY * dt * ACCEL_POS_GAIN).coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
+        posX = (posX * posDamp + velX * dt * ACCEL_POS_GAIN + ax * ACCEL_IMPULSE_GAIN)
+            .coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
+        posY = (posY * posDamp + velY * dt * ACCEL_POS_GAIN + ay * ACCEL_IMPULSE_GAIN)
+            .coerceIn(-MAX_SHIFT_NDC, MAX_SHIFT_NDC)
 
-        // Subtle wrist micro-roll compensation from gravity vector high-pass
-        val curRollRad = atan2(gsx, gsy.coerceAtLeast(0.01f))
-        if (!baseRollInit) {
-            baseRollRad = curRollRad
-            baseRollInit = true
+        // Guard micro-roll compensation when device is tilted flat/overhead so atan2 never explodes
+        val targetRollDeg: Float
+        if (kotlin.math.abs(gsx) + kotlin.math.abs(gsy) > 2.0f) {
+            val curRollRad = atan2(gsx, gsy)
+            if (!baseRollInit) {
+                baseRollRad = curRollRad
+                baseRollInit = true
+            } else {
+                val rAlpha = exp(-dt / ROLL_TAU_SEC)
+                baseRollRad += wrapAngleDiff(curRollRad - baseRollRad) * (1f - rAlpha)
+            }
+            targetRollDeg = Math.toDegrees(wrapAngleDiff(curRollRad - baseRollRad).toDouble())
+                .toFloat()
+                .coerceIn(-MAX_ROLL_DEG, MAX_ROLL_DEG)
         } else {
-            val rAlpha = exp(-dt / ROLL_TAU_SEC)
-            baseRollRad += wrapAngleDiff(curRollRad - baseRollRad) * (1f - rAlpha)
+            baseRollInit = false
+            targetRollDeg = 0f
         }
-        val rollErrDeg = Math.toDegrees(wrapAngleDiff(curRollRad - baseRollRad).toDouble()).toFloat()
-            .coerceIn(-MAX_ROLL_DEG, MAX_ROLL_DEG)
 
         shiftX += (posX - shiftX) * SMOOTH_ALPHA
         shiftY += (posY - shiftY) * SMOOTH_ALPHA
-        rollDeg += (rollErrDeg - rollDeg) * 0.35f
+        rollDeg += (targetRollDeg - rollDeg) * 0.45f
+    }
+
+    private fun softDeadband(value: Float, threshold: Float): Float {
+        return when {
+            value > threshold -> value - threshold
+            value < -threshold -> value + threshold
+            else -> 0f
+        }
     }
 
     private fun wrapAngleDiff(rad: Float): Float {
@@ -295,16 +315,18 @@ class MotionStabilizer(context: Context) : SensorEventListener {
     }
 
     companion object {
-        const val MAX_SHIFT_NDC = 0.095f
-        const val MAX_ROLL_DEG = 1.8f
+        const val MAX_SHIFT_NDC = 0.16f
+        const val MAX_ROLL_DEG = 3.2f
 
-        private const val GYRO_TAU_SEC = 0.28f
-        private const val GYRO_NDC_GAIN = 1.55f
-        private const val ACCEL_GRAV_TAU_SEC = 0.22f
-        private const val ACCEL_VEL_TAU_SEC = 0.14f
-        private const val ACCEL_POS_TAU_SEC = 0.26f
-        private const val ACCEL_POS_GAIN = 3.2f
+        private const val GYRO_TAU_SEC = 0.30f
+        private const val GYRO_NDC_GAIN = 1.70f
+        private const val ACCEL_DEADBAND = 0.06f
+        private const val ACCEL_GRAV_TAU_SEC = 0.25f
+        private const val ACCEL_VEL_TAU_SEC = 0.16f
+        private const val ACCEL_POS_TAU_SEC = 0.30f
+        private const val ACCEL_POS_GAIN = 22.0f
+        private const val ACCEL_IMPULSE_GAIN = 0.018f
         private const val ROLL_TAU_SEC = 0.45f
-        private const val SMOOTH_ALPHA = 0.48f
+        private const val SMOOTH_ALPHA = 0.62f
     }
 }

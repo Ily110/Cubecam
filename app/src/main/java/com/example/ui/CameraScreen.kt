@@ -566,6 +566,7 @@ fun CameraScreen(
             onVideoResSelected = viewModel::setVideoResolution,
             onVideoFpsSelected = viewModel::setVideoFps,
             onBitrateSelected = viewModel::setVideoBitrate,
+            onMotionBlurSelected = viewModel::setMotionBlurMode,
             onPreviewResSelected = viewModel::setPreviewResolution,
             onGuideSelected = viewModel::setCompositionGuide,
             onSelfTimerSelected = viewModel::setSelfTimer,

@@ -14,6 +14,7 @@ import com.example.camera.MotionStabilizer
 import com.example.camera.VideoRecorder
 import com.example.data.CameraSettings
 import com.example.data.CompositionGuide
+import com.example.data.MotionBlurMode
 import com.example.data.PreviewResolution
 import com.example.data.SelfTimerOption
 import com.example.data.SettingsRepository
@@ -198,6 +199,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 glRenderer.lutIntensity = saved.lutIntensity
+                glRenderer.motionBlurStrength = saved.motionBlurMode.strength
                 glRenderer.xpanEnabled = (saved.compositionGuide == CompositionGuide.XPAN_65_24)
                 glRenderer.eisEnabled = saved.eisEnabled
                 val shouldStabilize = isResumed && saved.eisEnabled
@@ -658,10 +660,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val isXpan = settings.compositionGuide == CompositionGuide.XPAN_65_24
         val targetFps = cameraController.actualFps.coerceIn(24, 60)
 
-        // Instant zero-lag UI & audio response before MediaCodec/AudioRecord HAL init
+        // Mute ALL software SFX before AudioRecord opens so zero clicks/ticks/chimes enter the clip
         isStartingRecording = true
         pendingStopAfterStart = false
-        soundPlayer.playStartRecord()
+        soundPlayer.mutedForRecording = true
         _recordingElapsedSec.value = 0L
         _uiState.update { it.copy(isRecording = true) }
 
@@ -713,6 +715,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 isStartingRecording = false
                 if (!started) {
                     pendingStopAfterStart = false
+                    soundPlayer.mutedForRecording = false
                     _uiState.update { it.copy(isRecording = false) }
                     _toasts.tryEmit("Could not start video recording")
                     return@withContext
@@ -720,7 +723,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (pendingStopAfterStart || !isResumed) {
                     pendingStopAfterStart = false
                     _uiState.update { it.copy(isRecording = false) }
-                    viewModelScope.launch(Dispatchers.IO) { videoRecorder.stop() }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        try {
+                            videoRecorder.stop()
+                        } finally {
+                            withContext(Dispatchers.Main) {
+                                soundPlayer.mutedForRecording = false
+                            }
+                        }
+                    }
                     return@withContext
                 }
 
@@ -745,7 +756,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (!_uiState.value.isRecording && !isStartingRecording) return
         recordingTimerJob?.cancel()
         recordingTimerJob = null
-        soundPlayer.playStopRecord()
         _recordingElapsedSec.value = 0L
         _uiState.update { it.copy(isRecording = false) }
 
@@ -756,7 +766,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
         glRenderer.detachVideoEncoderSurface()
         viewModelScope.launch(Dispatchers.IO) {
-            val (uri, ok) = videoRecorder.stop()
+            val result = try {
+                videoRecorder.stop()
+            } finally {
+                withContext(Dispatchers.Main) {
+                    soundPlayer.mutedForRecording = false
+                }
+            }
+            val (uri, ok) = result
             withContext(Dispatchers.Main) {
                 if (ok && uri != null) {
                     _uiState.update { it.copy(lastMediaUri = uri) }
@@ -883,6 +900,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { settingsRepo.setBitrateMbps(mbps) }
     }
 
+    fun setMotionBlurMode(mode: MotionBlurMode) {
+        glRenderer.motionBlurStrength = mode.strength
+        viewModelScope.launch { settingsRepo.setMotionBlurMode(mode) }
+    }
+
     fun setPreviewResolution(res: PreviewResolution) {
         glRenderer.updatePreviewSize(res.width, res.height)
         viewModelScope.launch { settingsRepo.setPreviewResolution(res) }
@@ -933,6 +955,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         cameraController.release()
         glRenderer.release()
+        soundPlayer.mutedForRecording = false
         soundPlayer.release()
     }
 }

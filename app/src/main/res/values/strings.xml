@@ -54,6 +54,10 @@
     <string name="settings_video_res">Video Resolution</string>
     <string name="settings_video_fps">Video Frame Rate</string>
     <string name="settings_bitrate">Video Bitrate</string>
+    <string name="settings_motion_blur">Video Motion Blur</string>
+    <string name="motion_blur_off">Off</string>
+    <string name="motion_blur_180">180°</string>
+    <string name="motion_blur_strong">Strong</string>
     <string name="settings_preview_res">Preview Resolution</string>
     <string name="settings_guides">Composition Guides</string>
     <string name="settings_self_timer">Self-Timer</string>

@@ -33,6 +33,7 @@ class ShutterSoundPlayer(context: Context) {
     }.getOrNull()
 
     @Volatile private var isRingerNormal: Boolean = true
+    @Volatile var mutedForRecording: Boolean = false
     @Volatile private var soundPool: SoundPool? = null
     @Volatile private var shutterId = 0
     @Volatile private var focusId = 0
@@ -123,21 +124,21 @@ class ShutterSoundPlayer(context: Context) {
     }
 
     fun playShutter() {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val pool = soundPool ?: return
         val id = shutterId
         if (id != 0) pool.play(id, 0.92f, 0.92f, 3, 0, 1.0f)
     }
 
     fun playFocusLock() {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val pool = soundPool ?: return
         val id = focusId
         if (id != 0) pool.play(id, 0.38f, 0.38f, 2, 0, 1.0f)
     }
 
     fun playDialTick() {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val now = SystemClock.uptimeMillis()
         if (now - lastTickMs < 36L) return
         lastTickMs = now
@@ -150,28 +151,28 @@ class ShutterSoundPlayer(context: Context) {
     }
 
     fun playToggleClick() {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val pool = soundPool ?: return
         val id = toggleClickId
         if (id != 0) pool.play(id, 0.42f, 0.42f, 1, 0, 1.0f)
     }
 
     fun playTimerTick(isFinal: Boolean) {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val pool = soundPool ?: return
         val id = if (isFinal) timerFinalId else timerTickId
         if (id != 0) pool.play(id, 0.48f, 0.48f, 2, 0, 1.0f)
     }
 
     fun playStartRecord() {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val pool = soundPool ?: return
         val id = recStartId
         if (id != 0) pool.play(id, 0.50f, 0.50f, 2, 0, 1.0f)
     }
 
     fun playStopRecord() {
-        if (!isRingerNormal) return
+        if (!isRingerNormal || mutedForRecording) return
         val pool = soundPool ?: return
         val id = recStopId
         if (id != 0) pool.play(id, 0.46f, 0.46f, 2, 0, 1.0f)

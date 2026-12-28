@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CameraSettings
 import com.example.data.CompositionGuide
+import com.example.data.MotionBlurMode
 import com.example.data.PreviewResolution
 import com.example.data.SelfTimerOption
 import com.example.data.VideoFps
@@ -65,6 +66,7 @@ fun SettingsBottomSheet(
     onVideoResSelected: (VideoResolution) -> Unit,
     onVideoFpsSelected: (VideoFps) -> Unit,
     onBitrateSelected: (Int) -> Unit,
+    onMotionBlurSelected: (MotionBlurMode) -> Unit,
     onPreviewResSelected: (PreviewResolution) -> Unit,
     onGuideSelected: (CompositionGuide) -> Unit,
     onSelfTimerSelected: (SelfTimerOption) -> Unit,
@@ -152,6 +154,25 @@ fun SettingsBottomSheet(
                 labelOf = { stringResource(R.string.bitrate_format, it) },
                 tagPrefix = "setting_bitrate_",
                 onSelect = onBitrateSelected
+            )
+
+            SettingDivider()
+
+            // Video Motion Blur
+            SettingRowLabel(stringResource(R.string.settings_motion_blur))
+            Spacer(modifier = Modifier.height(8.dp))
+            SegmentedOptionRow(
+                options = MotionBlurMode.entries,
+                selected = settings.motionBlurMode,
+                labelOf = {
+                    when (it) {
+                        MotionBlurMode.OFF -> stringResource(R.string.motion_blur_off)
+                        MotionBlurMode.NATURAL -> stringResource(R.string.motion_blur_180)
+                        MotionBlurMode.STRONG -> stringResource(R.string.motion_blur_strong)
+                    }
+                },
+                tagPrefix = "setting_mblur_",
+                onSelect = onMotionBlurSelected
             )
 
             SettingDivider()
