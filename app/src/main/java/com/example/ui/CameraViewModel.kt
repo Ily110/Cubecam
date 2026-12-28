@@ -55,7 +55,7 @@ data class CameraUiState(
     val captureMode: CaptureMode = CaptureMode.PHOTO,
     val isRecording: Boolean = false,
     val recordingElapsedSec: Long = 0L,
-    val isShutterBlinkVisible: Boolean = false,
+    val shutterFlashSeq: Int = 0,
     val isCapturingPhoto: Boolean = false,
     val activeDial: ManualDialType? = null,
     val evStops: Float = 0.0f,
@@ -87,7 +87,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val settingsRepo = SettingsRepository(application)
     private val lutRepo = LutRepository(application)
     private val videoRecorder = VideoRecorder(application)
-    private val soundPlayer = ShutterSoundPlayer()
+    private val soundPlayer = ShutterSoundPlayer(application)
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -371,6 +371,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             cur < 2.5f && maxZ >= 3.0f -> 3.0f
             else -> 1.0f
         }
+        soundPlayer.playToggleClick()
         setZoomRatio(next)
     }
 
@@ -423,6 +424,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         glRenderer.evStops = 0f
         cameraController.setExposureCompensationStops(clamped)
         _evStops.value = clamped
+        soundPlayer.playDialTick()
     }
 
     /** Real Camera2 manual ISO (null = AUTO). */
@@ -434,6 +436,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         _isoValue.value = iso
         cameraController.setManualIso(iso)
+        soundPlayer.playDialTick()
     }
 
     /** Real Camera2 manual Shutter Speed in nanoseconds (null = AUTO). */
@@ -445,12 +448,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         _shutterSpeedNs.value = exposureNs
         cameraController.setManualShutterNs(exposureNs)
+        soundPlayer.playDialTick()
     }
 
     fun setWhiteBalance(preset: WhiteBalancePreset) {
         if (preset == _wbPreset.value) return
         glRenderer.wbKelvin = preset.kelvin
         _wbPreset.value = preset
+        soundPlayer.playDialTick()
     }
 
     fun setLutIntensity(intensity: Float) {
@@ -458,6 +463,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (clamped == _lutIntensity.value) return
         glRenderer.lutIntensity = clamped
         _lutIntensity.value = clamped
+        soundPlayer.playDialTick()
     }
 
     // --- Focus-Only Tap Lock (FLAG_AF) ---
@@ -479,6 +485,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         cameraController.tapToFocusOnly(normX, normY, displayRotationDegrees)
+        soundPlayer.playFocusLock()
     }
 
     fun unlockFocus() {
@@ -489,7 +496,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // --- Capture & Recording ---
 
     fun setCaptureMode(mode: CaptureMode) {
-        if (_uiState.value.isRecording) return
+        if (_uiState.value.isRecording || _uiState.value.captureMode == mode) return
+        soundPlayer.playToggleClick()
         _uiState.update { it.copy(captureMode = mode) }
     }
 
@@ -522,6 +530,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         selfTimerJob = viewModelScope.launch {
             for (remaining in seconds downTo 1) {
                 _uiState.update { it.copy(countdownSec = remaining) }
+                soundPlayer.playTimerTick(isFinal = remaining == 1)
                 delay(1000L)
             }
             _uiState.update { it.copy(countdownSec = 0) }
@@ -547,13 +556,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun captureStillPhoto() {
         if (_uiState.value.isCapturingPhoto) return
-        _uiState.update { it.copy(isCapturingPhoto = true, isShutterBlinkVisible = true) }
-        soundPlayer.playShutter()
-
-        viewModelScope.launch {
-            delay(80L)
-            _uiState.update { it.copy(isShutterBlinkVisible = false) }
+        // Monotonic sequence counter guarantees the shutter curtain animation NEVER gets cancelled mid-fade
+        _uiState.update {
+            it.copy(
+                isCapturingPhoto = true,
+                shutterFlashSeq = it.shutterFlashSeq + 1
+            )
         }
+        soundPlayer.playShutter()
 
         val settings = _uiState.value.settings
         val stream = cameraController.streamSize

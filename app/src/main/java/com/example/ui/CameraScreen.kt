@@ -555,8 +555,8 @@ fun CameraScreen(
             }
         }
 
-        // 9. Smooth GPU shutter blink flash overlay
-        ShutterBlinkOverlay(visible = state.isShutterBlinkVisible)
+        // 9. Unbreakable twin-blade mechanical shutter curtain effect
+        ShutterBlinkOverlay(flashSeq = state.shutterFlashSeq)
 
         // 10. Settings Bottom Sheet
         SettingsBottomSheet(
@@ -589,22 +589,69 @@ fun CameraScreen(
 }
 
 @Composable
-private fun ShutterBlinkOverlay(visible: Boolean) {
-    val alpha = remember { Animatable(0f) }
-    var keepComposed by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) {
-        if (visible) {
-            keepComposed = true
-            alpha.snapTo(0.92f)
-            alpha.animateTo(0f, animationSpec = tween(durationMillis = 135))
-            keepComposed = false
+private fun ShutterBlinkOverlay(flashSeq: Int) {
+    val curtain = remember { Animatable(0f) }
+    val flashAlpha = remember { Animatable(0f) }
+    var isAnimating by remember { mutableStateOf(false) }
+
+    LaunchedEffect(flashSeq) {
+        if (flashSeq <= 0) return@LaunchedEffect
+        isAnimating = true
+        try {
+            curtain.snapTo(0f)
+            flashAlpha.snapTo(0.24f)
+            // Fast mechanical leaf/curtain closure
+            curtain.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 48, easing = androidx.compose.animation.core.FastOutLinearInEasing)
+            )
+            flashAlpha.snapTo(0f)
+            // Crisp mechanical spring reopening
+            curtain.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 105, easing = androidx.compose.animation.core.LinearOutSlowInEasing)
+            )
+        } finally {
+            isAnimating = false
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                curtain.snapTo(0f)
+                flashAlpha.snapTo(0f)
+            }
         }
     }
-    if (keepComposed || visible) {
+
+    if (!isAnimating) return
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Subtle optical exposure flash sheen
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { this.alpha = alpha.value }
+                .graphicsLayer { alpha = flashAlpha.value }
+                .background(androidx.compose.ui.graphics.Color.White)
+        )
+        // Top mechanical shutter blade
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.51f)
+                .graphicsLayer {
+                    scaleY = curtain.value
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
+                .background(PureBlack)
+        )
+        // Bottom mechanical shutter blade
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(0.51f)
+                .graphicsLayer {
+                    scaleY = curtain.value
+                    transformOrigin = TransformOrigin(0.5f, 1f)
+                }
                 .background(PureBlack)
         )
     }
