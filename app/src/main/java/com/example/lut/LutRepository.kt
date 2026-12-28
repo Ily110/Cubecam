@@ -23,19 +23,29 @@ class LutRepository(private val context: Context) {
     private val lutCache = HashMap<String, CubeLut>()
 
     suspend fun loadPresets(): List<LutPreset> = withContext(Dispatchers.IO) {
-        val existing = readIndex().filter { File(lutsDir, it.fileName).exists() }.toMutableList()
-        val existingIds = existing.map { it.id }.toHashSet()
-        val missingSpecs = BuiltInLuts.specs.filter { it.id !in existingIds }
-        if (missingSpecs.isNotEmpty()) {
-            val newlySeeded = seedSpecs(missingSpecs)
-            existing.addAll(newlySeeded)
-            writeIndex(existing)
+        val builtInPresets = BuiltInLuts.specs.map { spec ->
+            val lut = lutCache[spec.id] ?: BuiltInLuts.buildCubeLutDirect(spec).also { lutCache[spec.id] = it }
+            LutPreset(
+                id = spec.id,
+                name = spec.name,
+                size = lut.size,
+                accentArgb = lut.accentArgb,
+                fileName = spec.fileName,
+                isBuiltIn = true
+            )
         }
-        existing
+        val userPresets = readIndex().filter { !it.isBuiltIn && File(lutsDir, it.fileName).exists() }
+        builtInPresets + userPresets
     }
 
     suspend fun loadCubeLut(preset: LutPreset): CubeLut? = withContext(Dispatchers.IO) {
         lutCache[preset.id]?.let { return@withContext it }
+        if (preset.isBuiltIn) {
+            val spec = BuiltInLuts.specs.firstOrNull { it.id == preset.id } ?: return@withContext null
+            val lut = BuiltInLuts.buildCubeLutDirect(spec)
+            lutCache[preset.id] = lut
+            return@withContext lut
+        }
         val file = File(lutsDir, preset.fileName)
         if (!file.exists()) return@withContext null
         val result = FileInputStream(file).use { stream ->
@@ -109,34 +119,6 @@ class LutRepository(private val context: Context) {
             writeIndex(current)
         }
         current
-    }
-
-    private fun seedSpecs(specs: List<BuiltInLuts.Spec>): List<LutPreset> {
-        val seeded = mutableListOf<LutPreset>()
-        for (spec in specs) {
-            val content = BuiltInLuts.generateCubeFileText(spec)
-            val file = File(lutsDir, spec.fileName)
-            file.writeText(content, Charsets.UTF_8)
-            val parsed = CubeLutParser.parse(
-                ByteArrayInputStream(content.toByteArray(Charsets.UTF_8)),
-                id = spec.id,
-                fallbackName = spec.name
-            )
-            if (parsed is CubeLutParser.ParseResult.Success) {
-                lutCache[spec.id] = parsed.lut
-                seeded.add(
-                    LutPreset(
-                        id = spec.id,
-                        name = spec.name,
-                        size = parsed.lut.size,
-                        accentArgb = parsed.lut.accentArgb,
-                        fileName = spec.fileName,
-                        isBuiltIn = true
-                    )
-                )
-            }
-        }
-        return seeded
     }
 
     private fun readIndex(): List<LutPreset> {

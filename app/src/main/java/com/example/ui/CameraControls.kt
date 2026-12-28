@@ -4,12 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -241,16 +236,8 @@ fun TopControlCluster(
         ) {
             val mins = recordingElapsedSec / 60L
             val secs = recordingElapsedSec % 60L
-            val infiniteTransition = rememberInfiniteTransition(label = "rec_dot_pulse")
-            val dotAlpha by infiniteTransition.animateFloat(
-                initialValue = 1f,
-                targetValue = 0.3f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "rec_dot_alpha"
-            )
+            // Zero-overhead 1 Hz blink synced to timer (replaces 60fps RenderThread redraw loop!)
+            val dotAlpha = if (recordingElapsedSec % 2L == 0L) 1f else 0.35f
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -492,15 +479,11 @@ fun DualPurposeShutterButton(
         label = "shutter_ring_color"
     )
     val innerScale by animateFloatAsState(
-        targetValue = if (isRecording) 0.52f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
+        targetValue = if (isRecording) 0.54f else 1f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 560f),
         label = "shutter_inner_scale"
     )
-    val innerCorner by animateFloatAsState(
-        targetValue = if (isRecording) 14f else 29f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-        label = "shutter_inner_corner"
-    )
+    val innerShape = if (isRecording) RecordingInnerShape else CircleShape
 
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnHoldStart by rememberUpdatedState(onHoldStart)
@@ -554,39 +537,7 @@ fun DualPurposeShutterButton(
                 }
             }
     ) {
-        if (isRecording) {
-            val infinite = rememberInfiniteTransition(label = "shutter_rec_pulse")
-            val pulseScale by infinite.animateFloat(
-                initialValue = 1.0f,
-                targetValue = 1.14f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "shutter_pulse_scale"
-            )
-            val pulseAlpha by infinite.animateFloat(
-                initialValue = 0.55f,
-                targetValue = 0.08f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse
-                ),
-                label = "shutter_pulse_alpha"
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = pulseScale
-                        scaleY = pulseScale
-                        alpha = pulseAlpha
-                    }
-                    .border(2.dp, RecordCrimson, CircleShape)
-            )
-        }
-
-        // Pure GPU scaleX/scaleY morph instead of animating dp size (zero layout pass!)
+        // Pure GPU scaleX/scaleY morph with cached static shape (zero per-frame allocations!)
         Box(
             modifier = Modifier
                 .size(58.dp)
@@ -594,10 +545,12 @@ fun DualPurposeShutterButton(
                     scaleX = innerScale
                     scaleY = innerScale
                 }
-                .background(innerColor, RoundedCornerShape(innerCorner.dp))
+                .background(innerColor, innerShape)
         )
     }
 }
+
+private val RecordingInnerShape = RoundedCornerShape(10.dp)
 
 /** Circular gallery thumbnail button with pop bounce when a new capture arrives. */
 @Composable

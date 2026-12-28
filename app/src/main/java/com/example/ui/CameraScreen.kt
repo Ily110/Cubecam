@@ -34,7 +34,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -52,8 +51,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -342,10 +339,14 @@ fun CameraScreen(
         }
 
         // 7. Responsive Portrait Bottom Deck / Landscape Right-Edge Deck
-        val auxLayerMod = Modifier.graphicsLayer {
-            alpha = auxControlsAlpha
-            scaleX = auxControlsScale
-            scaleY = auxControlsScale
+        val auxLayerMod = if (state.activeDial != null || auxControlsAlpha < 0.999f) {
+            Modifier.graphicsLayer {
+                alpha = auxControlsAlpha
+                scaleX = auxControlsScale
+                scaleY = auxControlsScale
+            }
+        } else {
+            Modifier
         }
         if (isLandscape) {
             Row(

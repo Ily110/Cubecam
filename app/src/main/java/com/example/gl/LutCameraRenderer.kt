@@ -66,12 +66,12 @@ class LutCameraRenderer(
     private var dummySurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-    private var histEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var encoderWidth: Int = 1920
     private var encoderHeight: Int = 1080
     private var encoderBakesXpanBars: Boolean = false
 
     private var program = 0
+    private var passthroughProgram = 0
     private var cameraTexId = 0
     private var lutTexId = 0
     private var cameraSurfaceTexture: SurfaceTexture? = null
@@ -90,14 +90,21 @@ class LutCameraRenderer(
     private var uXpanMaskLoc = -1
     private var uXpanRectLoc = -1
 
+    private var uPtTexMatrixLoc = -1
+    private var uPtMvpMatrixLoc = -1
+    private var uPtCameraTexLoc = -1
+
     private val texMatrix = FloatArray(16)
     private val mvpMatrix = FloatArray(16)
     private val recordMvpMatrix = FloatArray(16)
     private val histMvpMatrix = FloatArray(16)
     private val xpanRectBuf = FloatArray(4)
 
-    // Pre-allocated async histogram PBO & buffers (24x14 = 336 pixels, ~1.3KB)
+    // Tiny 24x14 FBO + async ES3 PBOs with non-blocking GLsync fences (zero eglMakeCurrent flush!)
+    private var histFboId = 0
+    private var histTexId = 0
     private val histPbos = IntArray(2)
+    private val histFences = LongArray(2)
     private var histPboIndex = 0
     private var histPboPrimed = false
     private var histUsesPbo = false
@@ -177,12 +184,47 @@ class LutCameraRenderer(
             val core = EglCore()
             eglCore = core
             dummySurface = core.createOffscreenSurface(16, 16)
-            histEglSurface = runCatching { core.createOffscreenSurface(HIST_W, HIST_H) }
-                .getOrDefault(EGL14.EGL_NO_SURFACE)
             core.makeCurrent(dummySurface)
 
-            // Double-buffered ES 3.0 Pixel Buffer Objects eliminate glReadPixels pipeline stalls on Mali-G52 MP1!
-            if (core.isEs3) {
+            // Tiny 24x14 FBO eliminates eglMakeCurrent tile-buffer flushes on Mali-G52 MP1
+            runCatching {
+                val fbos = IntArray(1)
+                val hTex = IntArray(1)
+                GLES20.glGenFramebuffers(1, fbos, 0)
+                GLES20.glGenTextures(1, hTex, 0)
+                histTexId = hTex[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, histTexId)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA,
+                    HIST_W, HIST_H, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null
+                )
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fbos[0])
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D, histTexId, 0
+                )
+                val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                if (status == GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                    histFboId = fbos[0]
+                } else {
+                    GLES20.glDeleteFramebuffers(1, fbos, 0)
+                    GLES20.glDeleteTextures(1, hTex, 0)
+                    histFboId = 0
+                    histTexId = 0
+                }
+            }.onFailure {
+                histFboId = 0
+                histTexId = 0
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            }
+
+            // Double-buffered ES 3.0 Pixel Buffer Objects + GLsync fences eliminate glReadPixels stalls!
+            if (core.isEs3 && histFboId != 0) {
                 runCatching {
                     GLES30.glGenBuffers(2, histPbos, 0)
                     val byteCount = HIST_W * HIST_H * 4
@@ -197,12 +239,21 @@ class LutCameraRenderer(
                 }
             }
 
-            program = GlShaders.createProgram(core.isEs3)
-            if (program == 0 && core.isEs3) {
+            var usedEs3 = core.isEs3
+            program = GlShaders.createProgram(usedEs3)
+            if (program == 0 && usedEs3) {
                 Log.w(TAG, "ES3 shader failed, retrying ES2 shader")
+                usedEs3 = false
                 program = GlShaders.createProgram(isEs3 = false)
             }
             check(program != 0) { "Failed to link GLSL program" }
+
+            passthroughProgram = GlShaders.createPassthroughProgram(usedEs3)
+            if (passthroughProgram != 0) {
+                uPtTexMatrixLoc = GLES20.glGetUniformLocation(passthroughProgram, "uTexMatrix")
+                uPtMvpMatrixLoc = GLES20.glGetUniformLocation(passthroughProgram, "uMvpMatrix")
+                uPtCameraTexLoc = GLES20.glGetUniformLocation(passthroughProgram, "uCameraTex")
+            }
 
             uTexMatrixLoc = GLES20.glGetUniformLocation(program, "uTexMatrix")
             uMvpMatrixLoc = GLES20.glGetUniformLocation(program, "uMvpMatrix")
@@ -462,13 +513,12 @@ class LutCameraRenderer(
                 processPendingCapture()
             }
 
-            // 4. Zero-stall async ES3 PBO histogram sample (~3.8 Hz idle, ~2 Hz recording, paused while dragging dials)
-            if (histogramEnabled && !pauseHistogram && histEglSurface != EGL14.EGL_NO_SURFACE) {
+            // 4. Zero-flush FBO + non-blocking GLsync histogram (skipped completely while recording!)
+            if (histogramEnabled && !pauseHistogram && !isRecording && histFboId != 0) {
                 val nowMs = SystemClock.uptimeMillis()
-                val intervalMs = if (isRecording) 500L else 260L
-                if (nowMs - lastHistTimeMs >= intervalMs) {
+                if (nowMs - lastHistTimeMs >= 380L) {
                     lastHistTimeMs = nowMs
-                    sampleHistogram(core)
+                    sampleHistogram()
                 }
             }
         } catch (t: Throwable) {
@@ -476,47 +526,58 @@ class LutCameraRenderer(
         }
     }
 
-    private fun sampleHistogram(core: EglCore) {
-        if (released.get()) return
-        core.makeCurrent(histEglSurface)
+    private fun sampleHistogram() {
+        if (released.get() || histFboId == 0) return
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, histFboId)
         computeExactCenterCropMvp(histMvpMatrix, HIST_W, HIST_H, flipY = false, applyEis = false)
         drawQuad(HIST_W, HIST_H, histMvpMatrix, applyXpanMask = false)
 
         if (histUsesPbo) {
-            val writePbo = histPbos[histPboIndex]
-            val readPbo = histPbos[1 - histPboIndex]
+            val writeIdx = histPboIndex
+            val readIdx = 1 - histPboIndex
             val byteCount = HIST_W * HIST_H * 4
 
-            // Non-blocking GPU -> PBO pack for current frame (returns immediately, zero stall!)
-            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, writePbo)
+            // Non-blocking GPU -> PBO pack for current frame inside existing EGL context
+            GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, histPbos[writeIdx])
             GLES30.glReadPixels(0, 0, HIST_W, HIST_H, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, 0)
+            if (histFences[writeIdx] != 0L) {
+                GLES30.glDeleteSync(histFences[writeIdx])
+            }
+            histFences[writeIdx] = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
 
-            // Read PREVIOUS frame's PBO (guaranteed finished 260ms ago!)
-            if (histPboPrimed) {
-                GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, readPbo)
-                val mapped = GLES30.glMapBufferRange(
-                    GLES30.GL_PIXEL_PACK_BUFFER,
-                    0,
-                    byteCount,
-                    GLES30.GL_MAP_READ_BIT
-                ) as? ByteBuffer
-                if (mapped != null) {
-                    mapped.position(0)
-                    parseHistogramBuffer(mapped)
-                    GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+            // Read PREVIOUS frame's PBO ONLY if its GLsync fence is already signaled (timeout = 0L)
+            val readFence = histFences[readIdx]
+            if (histPboPrimed && readFence != 0L) {
+                val waitRes = GLES30.glClientWaitSync(readFence, 0, 0L)
+                if (waitRes == GLES30.GL_ALREADY_SIGNALED || waitRes == GLES30.GL_CONDITION_SATISFIED) {
+                    GLES30.glDeleteSync(readFence)
+                    histFences[readIdx] = 0L
+                    GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, histPbos[readIdx])
+                    val mapped = GLES30.glMapBufferRange(
+                        GLES30.GL_PIXEL_PACK_BUFFER,
+                        0,
+                        byteCount,
+                        GLES30.GL_MAP_READ_BIT
+                    ) as? ByteBuffer
+                    if (mapped != null) {
+                        mapped.position(0)
+                        parseHistogramBuffer(mapped)
+                        GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+                    }
                 }
             } else {
                 histPboPrimed = true
             }
-            // CRITICAL: Always unbind PBO so still photo glReadPixels writes to CPU ByteBuffer!
+            // CRITICAL: Always unbind PBO & FBO so still captures and next frame work cleanly
             GLES30.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
-            histPboIndex = 1 - histPboIndex
+            histPboIndex = readIdx
         } else {
             histBuf.position(0)
             GLES20.glReadPixels(0, 0, HIST_W, HIST_H, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, histBuf)
             histBuf.position(0)
             parseHistogramBuffer(histBuf)
         }
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
     }
 
     private fun parseHistogramBuffer(buf: ByteBuffer) {
@@ -633,6 +694,30 @@ class LutCameraRenderer(
         applyXpanMask: Boolean
     ) {
         GLES20.glViewport(0, 0, viewportW, viewportH)
+
+        val useFastPassthrough = passthroughProgram != 0 &&
+            !activeLutLoaded &&
+            wbKelvin == 0 &&
+            abs(evStops) < 0.01f &&
+            !applyXpanMask
+
+        if (useFastPassthrough) {
+            GLES20.glUseProgram(passthroughProgram)
+            GLES20.glEnableVertexAttribArray(0)
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quadPos)
+            GLES20.glEnableVertexAttribArray(1)
+            GLES20.glVertexAttribPointer(1, 2, GLES20.GL_FLOAT, false, 0, quadTex)
+            GLES20.glUniformMatrix4fv(uPtTexMatrixLoc, 1, false, texMatrix, 0)
+            GLES20.glUniformMatrix4fv(uPtMvpMatrixLoc, 1, false, mvp, 0)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
+            GLES20.glUniform1i(uPtCameraTexLoc, 0)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            GLES20.glDisableVertexAttribArray(0)
+            GLES20.glDisableVertexAttribArray(1)
+            return
+        }
+
         GLES20.glUseProgram(program)
 
         GLES20.glEnableVertexAttribArray(0)
@@ -760,14 +845,28 @@ class LutCameraRenderer(
                         if (cameraTexId != 0 || lutTexId != 0) {
                             GLES20.glDeleteTextures(2, intArrayOf(cameraTexId, lutTexId), 0)
                         }
+                        if (histTexId != 0) {
+                            GLES20.glDeleteTextures(1, intArrayOf(histTexId), 0)
+                            histTexId = 0
+                        }
+                        if (histFboId != 0) {
+                            GLES20.glDeleteFramebuffers(1, intArrayOf(histFboId), 0)
+                            histFboId = 0
+                        }
                         if (histUsesPbo) {
+                            for (i in 0..1) {
+                                if (histFences[i] != 0L) {
+                                    GLES30.glDeleteSync(histFences[i])
+                                    histFences[i] = 0L
+                                }
+                            }
                             GLES30.glDeleteBuffers(2, histPbos, 0)
                             histUsesPbo = false
                         }
                         if (program != 0) GLES20.glDeleteProgram(program)
+                        if (passthroughProgram != 0) GLES20.glDeleteProgram(passthroughProgram)
                         core.releaseSurface(previewEglSurface)
                         core.releaseSurface(encoderEglSurface)
-                        core.releaseSurface(histEglSurface)
                         core.releaseSurface(dummySurface)
                         core.release()
                     }

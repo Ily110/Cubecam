@@ -208,6 +208,50 @@ object BuiltInLuts {
         )
     )
 
+    fun buildCubeLutDirect(spec: Spec): CubeLut {
+        val data = FloatArray(SIZE * SIZE * SIZE * 3)
+        val maxIdx = (SIZE - 1).toFloat()
+        var idx = 0
+        var accR = 0f
+        var accG = 0f
+        var accB = 0f
+        var samples = 0
+        for (b in 0 until SIZE) {
+            val bf = b / maxIdx
+            for (g in 0 until SIZE) {
+                val gf = g / maxIdx
+                for (r in 0 until SIZE) {
+                    val rf = r / maxIdx
+                    val (ro, go, bo) = spec.transform(rf, gf, bf)
+                    val cr = ro.coerceIn(0f, 1f)
+                    val cg = go.coerceIn(0f, 1f)
+                    val cb = bo.coerceIn(0f, 1f)
+                    data[idx++] = cr
+                    data[idx++] = cg
+                    data[idx++] = cb
+                    if (r in 5..11 && g in 5..11 && b in 5..11) {
+                        accR += cr
+                        accG += cg
+                        accB += cb
+                        samples++
+                    }
+                }
+            }
+        }
+        val denom = samples.coerceAtLeast(1).toFloat()
+        val ar = ((accR / denom) * 255f).toInt().coerceIn(0, 255)
+        val ag = ((accG / denom) * 255f).toInt().coerceIn(0, 255)
+        val ab = ((accB / denom) * 255f).toInt().coerceIn(0, 255)
+        val accent = (0xFFL shl 24) or (ar.toLong() shl 16) or (ag.toLong() shl 8) or ab.toLong()
+        return CubeLut(
+            id = spec.id,
+            name = spec.name,
+            size = SIZE,
+            rgbData = data,
+            accentArgb = accent
+        )
+    }
+
     fun generateCubeFileText(spec: Spec): String {
         val sb = StringBuilder(SIZE * SIZE * SIZE * 26 + 128)
         sb.append("TITLE \"").append(spec.name).append("\"\n")

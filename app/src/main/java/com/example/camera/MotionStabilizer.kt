@@ -6,6 +6,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Display
 import android.view.Surface
 import kotlin.math.atan2
@@ -55,6 +57,10 @@ class MotionStabilizer(context: Context) : SensorEventListener {
     @Volatile var rollDeg: Float = 0f
         private set
 
+    @Volatile private var cachedDisplayRot: Int = Surface.ROTATION_0
+    private var sensorThread: HandlerThread? = null
+    private var sensorHandler: Handler? = null
+
     @Volatile private var active = false
     private var lastTimestampNs = 0L
 
@@ -81,12 +87,30 @@ class MotionStabilizer(context: Context) : SensorEventListener {
     private var baseRollInit = false
     private var baseRollRad = 0f
 
+    fun updateDisplayRotationDegrees(degrees: Int) {
+        cachedDisplayRot = when (degrees) {
+            90 -> Surface.ROTATION_90
+            180 -> Surface.ROTATION_180
+            270 -> Surface.ROTATION_270
+            else -> Surface.ROTATION_0
+        }
+    }
+
     fun start() {
         if (active) return
         val sensor = gyroSensor ?: rotVecSensor ?: accelSensor ?: return
+        cachedDisplayRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            ?: cachedDisplayRot
         resetState()
+        val thread = sensorThread ?: HandlerThread("CubeCamMotion").also {
+            it.start()
+            sensorThread = it
+            sensorHandler = Handler(it.looper)
+        }
+        val handler = sensorHandler ?: Handler(thread.looper).also { sensorHandler = it }
         active = true
-        sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME)
+        // Run sensor callbacks OFF the Main UI Thread for zero UI jitter!
+        sensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME, handler)
     }
 
     fun stop() {
@@ -94,6 +118,13 @@ class MotionStabilizer(context: Context) : SensorEventListener {
         active = false
         sensorManager.unregisterListener(this)
         resetState()
+    }
+
+    fun release() {
+        stop()
+        sensorThread?.quitSafely()
+        sensorThread = null
+        sensorHandler = null
     }
 
     fun resetState() {
@@ -123,8 +154,7 @@ class MotionStabilizer(context: Context) : SensorEventListener {
         val dt = ((ts - lastTimestampNs) * 1e-9f).coerceIn(0.002f, 0.05f)
         lastTimestampNs = ts
 
-        val displayRot = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
-            ?: Surface.ROTATION_0
+        val displayRot = cachedDisplayRot
 
         when (event.sensor.type) {
             Sensor.TYPE_GYROSCOPE -> handleGyro(event.values, dt, displayRot)

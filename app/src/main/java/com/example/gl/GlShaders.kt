@@ -163,9 +163,41 @@ object GlShaders {
         }
     """.trimIndent()
 
+    val PASSTHROUGH_FRAGMENT_ES3: String = """
+        #version 300 es
+        #extension GL_OES_EGL_image_external_essl3 : require
+        precision mediump float;
+        in vec2 vTexCoord;
+        layout(location = 0) out vec4 fragColor;
+        uniform samplerExternalOES uCameraTex;
+        void main() {
+            fragColor = vec4(texture(uCameraTex, vTexCoord).rgb, 1.0);
+        }
+    """.trimIndent()
+
+    val PASSTHROUGH_FRAGMENT_ES2: String = """
+        #extension GL_OES_EGL_image_external : require
+        precision mediump float;
+        varying vec2 vTexCoord;
+        uniform samplerExternalOES uCameraTex;
+        void main() {
+            gl_FragColor = vec4(texture2D(uCameraTex, vTexCoord).rgb, 1.0);
+        }
+    """.trimIndent()
+
     fun createProgram(isEs3: Boolean): Int {
         val vsSrc = if (isEs3) VERTEX_SHADER_ES3 else VERTEX_SHADER_ES2
         val fsSrc = if (isEs3) FRAGMENT_SHADER_ES3 else FRAGMENT_SHADER_ES2
+        return linkProgram(vsSrc, fsSrc, isEs3)
+    }
+
+    fun createPassthroughProgram(isEs3: Boolean): Int {
+        val vsSrc = if (isEs3) VERTEX_SHADER_ES3 else VERTEX_SHADER_ES2
+        val fsSrc = if (isEs3) PASSTHROUGH_FRAGMENT_ES3 else PASSTHROUGH_FRAGMENT_ES2
+        return linkProgram(vsSrc, fsSrc, isEs3)
+    }
+
+    private fun linkProgram(vsSrc: String, fsSrc: String, isEs3: Boolean): Int {
         val vs = compileShader(GLES30.GL_VERTEX_SHADER, vsSrc)
         if (vs == 0) return 0
         val fs = compileShader(GLES30.GL_FRAGMENT_SHADER, fsSrc)

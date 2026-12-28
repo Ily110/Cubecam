@@ -136,6 +136,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var isResumed = false
     private var displayRotationDegrees = 0
     private var focusSeq = 0
+    private var lastAppliedLutId: String? = "__unset__"
+    private var lastStabilizerActive: Boolean? = null
+    @Volatile private var isStartingRecording = false
+    @Volatile private var pendingStopAfterStart = false
 
     val cameraController: Camera2Controller = Camera2Controller(application) { aeLocked, afLocked, error ->
         _uiState.update { state ->
@@ -195,11 +199,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 glRenderer.lutIntensity = saved.lutIntensity
                 glRenderer.xpanEnabled = (saved.compositionGuide == CompositionGuide.XPAN_65_24)
                 glRenderer.eisEnabled = saved.eisEnabled
-                if (isResumed && saved.eisEnabled) motionStabilizer.start() else motionStabilizer.stop()
+                val shouldStabilize = isResumed && saved.eisEnabled
+                if (lastStabilizerActive != shouldStabilize) {
+                    lastStabilizerActive = shouldStabilize
+                    if (shouldStabilize) motionStabilizer.start() else motionStabilizer.stop()
+                }
                 cameraController.setEisEnabled(saved.eisEnabled)
 
                 val presets = _uiState.value.lutPresets
-                if (presets.isNotEmpty()) {
+                if (presets.isNotEmpty() && lastAppliedLutId != saved.activeLutId) {
+                    lastAppliedLutId = saved.activeLutId
                     val active = saved.activeLutId?.let { id -> presets.find { it.id == id } }
                     if (active != null) {
                         val lut = lutRepo.loadCubeLut(active)
@@ -224,6 +233,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onDisplayRotationChanged(degrees: Int) {
         displayRotationDegrees = degrees
         glRenderer.displayRotationDegrees = degrees
+        motionStabilizer.updateDisplayRotationDegrees(degrees)
     }
 
     fun onSensorRotationChanged(iconRotationDeg: Float) {
@@ -247,6 +257,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun onAppResumed() {
         isResumed = true
         if (_uiState.value.settings.eisEnabled) {
+            lastStabilizerActive = true
             motionStabilizer.start()
         }
         if (hasCameraPermission && cameraSurfaceTexture != null) {
@@ -256,6 +267,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onAppPaused() {
         isResumed = false
+        lastStabilizerActive = false
         motionStabilizer.stop()
         if (_uiState.value.isRecording) {
             stopVideoRecording()
@@ -627,7 +639,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startVideoRecording() {
-        if (_uiState.value.isRecording) return
+        if (_uiState.value.isRecording || isStartingRecording) return
         val settings = _uiState.value.settings
         val recordAudio = settings.audioEnabled && hasAudioPermission
         if (settings.audioEnabled && !hasAudioPermission) {
@@ -639,30 +651,49 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val shortEdge = minOf(stream.width, stream.height)
         val isPortrait = displayRotationDegrees == 0 || displayRotationDegrees == 180
         val isXpan = settings.compositionGuide == CompositionGuide.XPAN_65_24
-
         val targetFps = cameraController.actualFps.coerceIn(24, 60)
 
-        var recW: Int
-        var recH: Int
-        var bakeBars = false
-        var started: Boolean
+        // Instant zero-lag UI & audio response before MediaCodec/AudioRecord HAL init
+        isStartingRecording = true
+        pendingStopAfterStart = false
+        soundPlayer.playStartRecord()
+        _recordingElapsedSec.value = 0L
+        _uiState.update { it.copy(isRecording = true) }
 
-        if (isXpan && !isPortrait) {
-            // Try genuine native 65:24 ultrawide H.264 first (e.g. 1920x704 or 1280x464)
-            recW = (longEdge / 16) * 16
-            recH = ((longEdge / LutCameraRenderer.XPAN_ASPECT).toInt() / 16) * 16
-            started = videoRecorder.start(
-                width = recW,
-                height = recH,
-                bitrateMbps = settings.videoBitrateMbps,
-                fps = targetFps,
-                recordAudio = recordAudio,
-                orientationHint = 0
-            )
-            if (!started) {
-                recW = longEdge
-                recH = shortEdge
-                bakeBars = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var recW: Int
+            var recH: Int
+            var bakeBars = false
+            var started: Boolean
+
+            if (isXpan && !isPortrait) {
+                recW = (longEdge / 16) * 16
+                recH = ((longEdge / LutCameraRenderer.XPAN_ASPECT).toInt() / 16) * 16
+                started = videoRecorder.start(
+                    width = recW,
+                    height = recH,
+                    bitrateMbps = settings.videoBitrateMbps,
+                    fps = targetFps,
+                    recordAudio = recordAudio,
+                    orientationHint = 0
+                )
+                if (!started) {
+                    recW = longEdge
+                    recH = shortEdge
+                    bakeBars = true
+                    started = videoRecorder.start(
+                        width = recW,
+                        height = recH,
+                        bitrateMbps = settings.videoBitrateMbps,
+                        fps = targetFps,
+                        recordAudio = recordAudio,
+                        orientationHint = 0
+                    )
+                }
+            } else {
+                recW = if (isPortrait) shortEdge else longEdge
+                recH = if (isPortrait) longEdge else shortEdge
+                bakeBars = isXpan
                 started = videoRecorder.start(
                     width = recW,
                     height = recH,
@@ -672,53 +703,53 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     orientationHint = 0
                 )
             }
-        } else {
-            recW = if (isPortrait) shortEdge else longEdge
-            recH = if (isPortrait) longEdge else shortEdge
-            bakeBars = isXpan
-            started = videoRecorder.start(
-                width = recW,
-                height = recH,
-                bitrateMbps = settings.videoBitrateMbps,
-                fps = targetFps,
-                recordAudio = recordAudio,
-                orientationHint = 0
-            )
-        }
 
-        if (!started) {
-            _toasts.tryEmit("Could not start video recording")
-            return
-        }
+            withContext(Dispatchers.Main) {
+                isStartingRecording = false
+                if (!started) {
+                    pendingStopAfterStart = false
+                    _uiState.update { it.copy(isRecording = false) }
+                    _toasts.tryEmit("Could not start video recording")
+                    return@withContext
+                }
+                if (pendingStopAfterStart || !isResumed) {
+                    pendingStopAfterStart = false
+                    _uiState.update { it.copy(isRecording = false) }
+                    viewModelScope.launch(Dispatchers.IO) { videoRecorder.stop() }
+                    return@withContext
+                }
 
-        val encSurface = videoRecorder.inputSurface
-        if (encSurface != null) {
-            glRenderer.attachVideoEncoderSurface(encSurface, recW, recH, bakeXpanBars = bakeBars)
-        }
-        soundPlayer.playStartRecord()
-        _recordingElapsedSec.value = 0L
-        _uiState.update { it.copy(isRecording = true) }
-
-        recordingTimerJob?.cancel()
-        recordingTimerJob = viewModelScope.launch {
-            val startMs = SystemClock.elapsedRealtime()
-            while (true) {
-                delay(1000L)
-                val sec = (SystemClock.elapsedRealtime() - startMs) / 1000L
-                _recordingElapsedSec.value = sec
+                val encSurface = videoRecorder.inputSurface
+                if (encSurface != null) {
+                    glRenderer.attachVideoEncoderSurface(encSurface, recW, recH, bakeXpanBars = bakeBars)
+                }
+                recordingTimerJob?.cancel()
+                recordingTimerJob = viewModelScope.launch {
+                    val startMs = SystemClock.elapsedRealtime()
+                    while (true) {
+                        delay(1000L)
+                        val sec = (SystemClock.elapsedRealtime() - startMs) / 1000L
+                        _recordingElapsedSec.value = sec
+                    }
+                }
             }
         }
     }
 
     fun stopVideoRecording() {
-        if (!_uiState.value.isRecording) return
+        if (!_uiState.value.isRecording && !isStartingRecording) return
         recordingTimerJob?.cancel()
         recordingTimerJob = null
-        glRenderer.detachVideoEncoderSurface()
         soundPlayer.playStopRecord()
         _recordingElapsedSec.value = 0L
         _uiState.update { it.copy(isRecording = false) }
 
+        if (isStartingRecording) {
+            pendingStopAfterStart = true
+            return
+        }
+
+        glRenderer.detachVideoEncoderSurface()
         viewModelScope.launch(Dispatchers.IO) {
             val (uri, ok) = videoRecorder.stop()
             withContext(Dispatchers.Main) {
@@ -739,6 +770,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectNoneLut() {
+        lastAppliedLutId = null
         glRenderer.setLut(null)
         viewModelScope.launch { settingsRepo.setActiveLutId(null) }
     }
@@ -751,6 +783,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val lut = lutRepo.loadCubeLut(preset)
             if (lut != null) {
+                lastAppliedLutId = preset.id
                 glRenderer.setLut(lut)
                 if (persist) settingsRepo.setActiveLutId(preset.id)
             } else {
@@ -765,6 +798,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             result.onSuccess { (preset, lut) ->
                 val updatedList = lutRepo.loadPresets()
                 _uiState.update { it.copy(lutPresets = updatedList) }
+                lastAppliedLutId = preset.id
                 glRenderer.setLut(lut)
                 settingsRepo.setActiveLutId(preset.id)
                 _toasts.tryEmit("Imported ${preset.name} (${preset.size}³)")
@@ -791,6 +825,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val wasActive = _uiState.value.settings.activeLutId == target.id
             _uiState.update { it.copy(lutPresets = remaining) }
             if (wasActive) {
+                lastAppliedLutId = null
                 glRenderer.setLut(null)
                 settingsRepo.setActiveLutId(null)
             }
@@ -867,9 +902,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val next = !_uiState.value.settings.eisEnabled
         glRenderer.eisEnabled = next
         if (next && isResumed) {
+            lastStabilizerActive = true
             motionStabilizer.start()
             _toasts.tryEmit("${motionStabilizer.modeLabel} ON")
         } else {
+            lastStabilizerActive = false
             motionStabilizer.stop()
             _toasts.tryEmit("EIS OFF")
         }
@@ -882,7 +919,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         recordingTimerJob?.cancel()
         selfTimerJob?.cancel()
-        motionStabilizer.stop()
+        motionStabilizer.release()
         if (_uiState.value.isRecording) {
             videoRecorder.stop()
         }
